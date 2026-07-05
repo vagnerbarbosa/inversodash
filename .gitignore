@@ -59,3 +59,7 @@ influxdb-data/
 # Logs
 logs/
 *.log
+
+# Test/debug files
+backend/test_*.py
+backend/debug_*.py
