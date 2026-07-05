@@ -1,5 +1,5 @@
 import React from 'react';
-import { Zap, Home, ArrowUp, ArrowDown, Activity, Sun } from 'lucide-react';
+import { Zap, Home, ArrowUp, ArrowDown, Activity, Sun, Moon } from 'lucide-react';
 
 const PowerBalance = ({ data }) => {
   // Extrair dados
@@ -25,9 +25,10 @@ const PowerBalance = ({ data }) => {
 
   // Texto do status
   const getStatusText = () => {
-    if (isExporting) return { text: 'Devolvendo à Rede', color: 'text-emerald-400', bg: 'bg-emerald-500' };
-    if (isImporting) return { text: 'Consumindo da Rede', color: 'text-amber-400', bg: 'bg-amber-500' };
-    return { text: 'Equilibrado', color: 'text-blue-400', bg: 'bg-blue-500' };
+    if (pvPower === 0) return { text: 'Modo Noite', color: 'text-slate-400', bg: 'bg-slate-500', icon: 'moon' };
+    if (isExporting) return { text: 'Devolvendo à Rede', color: 'text-emerald-400', bg: 'bg-emerald-500', icon: 'arrow-up' };
+    if (isImporting) return { text: 'Consumindo da Rede', color: 'text-amber-400', bg: 'bg-amber-500', icon: 'arrow-down' };
+    return { text: 'Equilibrado', color: 'text-blue-400', bg: 'bg-blue-500', icon: 'balance' };
   };
 
   const status = getStatusText();
@@ -40,7 +41,10 @@ const PowerBalance = ({ data }) => {
           <h3 className="text-lg font-semibold text-white">Balanço de Energia</h3>
         </div>
         <div className={`flex items-center gap-2 px-3 py-1 rounded-full bg-slate-800/50 border border-slate-700/50 ${status.color}`}>
-          {isExporting ? <ArrowUp size={16} /> : isImporting ? <ArrowDown size={16} /> : <Activity size={16} />}
+          {status.icon === 'moon' ? <Moon size={16} /> :
+           status.icon === 'arrow-up' ? <ArrowUp size={16} /> :
+           status.icon === 'arrow-down' ? <ArrowDown size={16} /> :
+           <Activity size={16} />}
           <span className="text-sm font-medium">{status.text}</span>
         </div>
       </div>
@@ -59,28 +63,55 @@ const PowerBalance = ({ data }) => {
         </div>
 
         {/* Consumo Local */}
-        <div className="bg-gradient-to-br from-blue-500/20 to-blue-600/10 border border-blue-500/30 rounded-xl p-4">
+        <div className={`bg-gradient-to-br ${pvPower === 0 ? 'from-slate-500/20 to-slate-600/10 border-slate-500/30' : 'from-blue-500/20 to-blue-600/10 border-blue-500/30'} border rounded-xl p-4`}>
           <div className="flex items-center gap-2 mb-2">
-            <Home className="text-blue-400" size={20} />
-            <span className="text-sm text-slate-400">Consumo Local</span>
+            <Home className={pvPower === 0 ? 'text-slate-400' : 'text-blue-400'} size={20} />
+            <span className="text-sm text-slate-400">{pvPower === 0 ? 'Consumo Noturno' : 'Consumo Local'}</span>
           </div>
-          <div className="text-2xl font-bold text-white">
+          <div className={`text-2xl font-bold ${pvPower === 0 ? 'text-slate-300' : 'text-white'}`}>
             {localConsumption.toLocaleString()}<span className="text-sm text-slate-400 ml-1">W</span>
           </div>
-          <p className="text-xs text-slate-500 mt-1">Estimado em tempo real</p>
+          <p className="text-xs text-slate-500 mt-1">{pvPower === 0 ? 'Após pôr do sol' : 'Estimado em tempo real'}</p>
         </div>
 
         {/* Troca com Rede */}
-        <div className={`bg-gradient-to-br ${isExporting ? 'from-emerald-500/20 to-emerald-600/10 border-emerald-500/30' : isImporting ? 'from-amber-500/20 to-amber-600/10 border-amber-500/30' : 'from-blue-500/20 to-blue-600/10 border-blue-500/30'} border rounded-xl p-4`}>
+        <div className={`bg-gradient-to-br ${
+          pvPower === 0 ? 'from-slate-500/20 to-slate-600/10 border-slate-500/30' :
+          isExporting ? 'from-emerald-500/20 to-emerald-600/10 border-emerald-500/30' :
+          isImporting ? 'from-amber-500/20 to-amber-600/10 border-amber-500/30' :
+          'from-blue-500/20 to-blue-600/10 border-blue-500/30'
+        } border rounded-xl p-4`}>
           <div className="flex items-center gap-2 mb-2">
-            <Zap className={isExporting ? 'text-emerald-400' : isImporting ? 'text-amber-400' : 'text-blue-400'} size={20} />
-            <span className="text-sm text-slate-400">{isExporting ? 'Devolvendo' : isImporting ? 'Consumindo' : 'Troca'}</span>
+            <Zap className={
+              pvPower === 0 ? 'text-slate-400' :
+              isExporting ? 'text-emerald-400' :
+              isImporting ? 'text-amber-400' :
+              'text-blue-400'
+            } size={20} />
+            <span className="text-sm text-slate-400">{
+              pvPower === 0 ? 'Inativo' :
+              isExporting ? 'Devolvendo' :
+              isImporting ? 'Consumindo' :
+              'Troca'
+            }</span>
           </div>
-          <div className={`text-2xl font-bold ${isExporting ? 'text-emerald-400' : isImporting ? 'text-amber-400' : 'text-blue-400'}`}>
-            {Math.abs(outputPower).toLocaleString()}<span className="text-sm text-slate-400 ml-1">W</span>
+          <div className={`text-2xl font-bold ${
+            pvPower === 0 ? 'text-slate-400' :
+            isExporting ? 'text-emerald-400' :
+            isImporting ? 'text-amber-400' :
+            'text-blue-400'
+          }`}>
+            {pvPower === 0 ? (
+              '---'
+            ) : (
+              <>{Math.abs(outputPower).toLocaleString()}<span className="text-sm text-slate-400 ml-1">W</span></>
+            )}
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            {isExporting ? 'Créditos na conta' : isImporting ? 'Custo: R$ ' + ((Math.abs(outputPower) * 0.77) / 1000).toFixed(2) + '/h' : 'Equilibrado'}
+            {pvPower === 0 ? 'Aguardando amanhecer' :
+             isExporting ? 'Créditos na conta' :
+             isImporting ? 'Custo: R$ ' + ((Math.abs(outputPower) * 0.77) / 1000).toFixed(2) + '/h' :
+             'Equilibrado'}
           </p>
         </div>
       </div>
@@ -89,43 +120,56 @@ const PowerBalance = ({ data }) => {
       <div className="bg-slate-800/50 rounded-xl p-4">
         <div className="flex justify-between text-sm text-slate-400 mb-2">
           <span>Distribuição de Energia</span>
-          <span>{isExporting ? `${Math.round((Math.abs(outputPower) / pvPower) * 100)}% devolvendo` : isImporting ? 'Importando da rede' : '100% autossuficiência'}</span>
+          <span>{
+            pvPower === 0 ? 'Sem atividade solar' :
+            isExporting ? `${Math.round((Math.abs(outputPower) / pvPower) * 100)}% devolvendo` :
+            isImporting ? 'Importando da rede' :
+            '100% autossuficiência'
+          }</span>
         </div>
 
         {/* Barra de progresso composta */}
         <div className="relative h-8 bg-slate-700 rounded-full overflow-hidden">
-          {/* Consumo local */}
-          <div
-            className="absolute left-0 top-0 h-full bg-blue-500 transition-all duration-500"
-            style={{ width: `${consumptionPercent}%` }}
-          >
+          {pvPower === 0 ? (
             <div className="absolute inset-0 flex items-center justify-center">
-              {consumptionPercent > 15 && <span className="text-xs font-bold text-white">Consumo</span>}
+              <span className="text-xs text-slate-500">🌙 Aguardando amanhecer...</span>
             </div>
-          </div>
-
-          {/* Exportação */}
-          {isExporting && (
-            <div
-              className="absolute top-0 h-full bg-emerald-500 transition-all duration-500"
-              style={{ left: `${consumptionPercent}%`, width: `${exportPercent}%` }}
-            >
-              <div className="absolute inset-0 flex items-center justify-center">
-                {exportPercent > 15 && <span className="text-xs font-bold text-white">Exportação</span>}
+          ) : (
+            <>
+              {/* Consumo local */}
+              <div
+                className="absolute left-0 top-0 h-full bg-blue-500 transition-all duration-500"
+                style={{ width: `${consumptionPercent}%` }}
+              >
+                <div className="absolute inset-0 flex items-center justify-center">
+                  {consumptionPercent > 15 && <span className="text-xs font-bold text-white">Consumo</span>}
+                </div>
               </div>
-            </div>
-          )}
 
-          {/* Importação (se aplicável) */}
-          {isImporting && (
-            <div
-              className="absolute right-0 top-0 h-full bg-amber-500 transition-all duration-500"
-              style={{ width: `${Math.min(Math.abs(outputPower) / 10, 100)}%` }}
-            >
-              <div className="absolute inset-0 flex items-center justify-center">
-                <span className="text-xs font-bold text-white">Importação</span>
-              </div>
-            </div>
+              {/* Exportação */}
+              {isExporting && (
+                <div
+                  className="absolute top-0 h-full bg-emerald-500 transition-all duration-500"
+                  style={{ left: `${consumptionPercent}%`, width: `${exportPercent}%` }}
+                >
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    {exportPercent > 15 && <span className="text-xs font-bold text-white">Exportação</span>}
+                  </div>
+                </div>
+              )}
+
+              {/* Importação (se aplicável) */}
+              {isImporting && (
+                <div
+                  className="absolute right-0 top-0 h-full bg-amber-500 transition-all duration-500"
+                  style={{ width: `${Math.min(Math.abs(outputPower) / 10, 100)}%` }}
+                >
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <span className="text-xs font-bold text-white">Importação</span>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -149,7 +193,9 @@ const PowerBalance = ({ data }) => {
       {/* Insight */}
       <div className="mt-4 p-3 bg-slate-800/30 rounded-xl border border-slate-700/30">
         <p className="text-sm text-slate-300">
-          {isExporting ? (
+          {pvPower === 0 ? (
+            <span>🌙 <strong className="text-slate-400">Modo Noite:</strong> Sem geração solar no momento. O sistema está em modo de espera até o amanhecer. ☀️ Volta às 6h!</span>
+          ) : isExporting ? (
             <span>🌟 <strong className="text-emerald-400">Excelente!</strong> Você está gerando <strong>{Math.round((pvPower / 4880) * 100)}%</strong> da capacidade do sistema e devolvendo <strong>{Math.abs(outputPower).toLocaleString()}W</strong> para a rede. Economia estimada: <strong className="text-emerald-400">R$ {((Math.abs(outputPower) * 0.77) / 1000).toFixed(2)}/hora</strong></span>
           ) : isImporting ? (
             <span>⚡ <strong className="text-amber-400">Atenção:</strong> Seu consumo ({(localConsumption + Math.abs(outputPower)).toLocaleString()}W) está acima da geração ({pvPower.toLocaleString()}W). Está consumindo <strong className="text-amber-400">{Math.abs(outputPower).toLocaleString()}W</strong> da rede.</span>
