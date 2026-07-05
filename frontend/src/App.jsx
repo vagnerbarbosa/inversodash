@@ -14,6 +14,7 @@ import PVStringsSection from './components/PVStringsSection'
 import ElectricalDetails from './components/ElectricalDetails'
 import CyberpunkCityBackground from './components/CyberpunkCityBackground'
 import TariffFlag from './components/TariffFlag'
+import PowerBalance from './components/PowerBalance'
 
 // Hook personalizado para WebSocket
 function useWebSocket(url) {
@@ -900,6 +901,11 @@ function App() {
             color="battery"
             delay={300}
           />
+        </div>
+
+        {/* Balanço de Energia em Tempo Real */}
+        <div className="mb-8">
+          <PowerBalance data={currentData} />
         </div>
 
         {/* Energy Stats Cards - Geração Acumulada */}
