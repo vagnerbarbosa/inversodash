@@ -867,7 +867,7 @@ function App() {
       {/* Main Content */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 relative z-10">
         {/* Stats Grid - Dados em Tempo Real */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6 mb-8">
           <StatCard
             title="Potência PV"
             value={currentData?.pv?.total_power || 0}
@@ -900,6 +900,14 @@ function App() {
             color="battery"
             delay={300}
           />
+          <StatCard
+            title="Painéis Ativos"
+            value={`${currentData?.pv_strings?.[0]?.panels_active || 0}/${currentData?.pv?.panel_count || 8}`}
+            unit=""
+            icon={Sun}
+            color="solar"
+            delay={400}
+          />
         </div>
 
         {/* Energy Stats Cards - Geração Acumulada */}
@@ -918,6 +926,13 @@ function App() {
           <PVStringsSection
             pvStrings={currentData?.pv_strings}
             totalPower={currentData?.pv?.total_power}
+            panelInfo={{
+              panel_count: currentData?.pv?.panel_count,
+              panel_wattage: currentData?.pv?.panel_wattage,
+              system_wattage: currentData?.pv?.system_wattage,
+              panels_active: currentData?.pv_strings?.[0]?.panels_active,
+              panel_brand: currentData?.pv?.panel_brand
+            }}
           />
         </div>
 
