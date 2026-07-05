@@ -2,14 +2,14 @@
 
 ## Backend Unit Tests
 
-- [ ] **TASK-001**: Setup pytest infrastructure
+- [x] **TASK-001**: Setup pytest infrastructure
   - Install pytest, pytest-asyncio, pytest-cov, httpx
   - Create `backend/pytest.ini`
   - Create `backend/tests/conftest.py` with fixtures
   - Size: Small
   - Dependencies: None
 
-- [ ] **TASK-002**: Write Modbus client tests
+- [x] **TASK-002**: Write Modbus client tests
   - Create `backend/tests/unit/test_modbus_client.py`
   - Mock pymodbus responses
   - Test read_registers, read_all_metrics
@@ -17,7 +17,7 @@
   - Size: Medium
   - Dependencies: TASK-001
 
-- [ ] **TASK-003**: Write WebSocket manager tests
+- [x] **TASK-003**: Write WebSocket manager tests
   - Create `backend/tests/unit/test_websocket_manager.py`
   - Test connection management
   - Test message broadcasting
@@ -25,7 +25,7 @@
   - Size: Medium
   - Dependencies: TASK-001
 
-- [ ] **TASK-004**: Write data processing tests
+- [x] **TASK-004**: Write data processing tests
   - Create `backend/tests/unit/test_data_processing.py`
   - Test scaling/conversion functions
   - Test data validation
@@ -34,13 +34,13 @@
 
 ## Backend Integration Tests
 
-- [ ] **TASK-005**: Setup FastAPI test client
+- [x] **TASK-005**: Setup FastAPI test client
   - Create async test client fixture
   - Configure test database/in-memory storage
   - Size: Small
   - Dependencies: TASK-001
 
-- [ ] **TASK-006**: Write API endpoint tests
+- [x] **TASK-006**: Write API endpoint tests
   - Create `backend/tests/integration/test_api.py`
   - Test GET /api/inverter
   - Test GET /api/historical
@@ -48,7 +48,7 @@
   - Size: Medium
   - Dependencies: TASK-005
 
-- [ ] **TASK-007**: Write authentication tests
+- [x] **TASK-007**: Write authentication tests
   - Create `backend/tests/integration/test_auth.py`
   - Test login endpoint
   - Test protected endpoints
@@ -59,21 +59,21 @@
 
 ## Frontend Unit Tests
 
-- [ ] **TASK-008**: Setup Vitest
+- [x] **TASK-008**: Setup Vitest
   - Install vitest, @testing-library/react
   - Create `frontend/vitest.config.js`
   - Configure test environment (jsdom)
   - Size: Small
   - Dependencies: None
 
-- [ ] **TASK-009**: Setup MSW for API mocking
+- [x] **TASK-009**: Setup MSW for API mocking
   - Install msw
   - Create mock handlers
   - Configure server setup/teardown
   - Size: Small
   - Dependencies: TASK-008
 
-- [ ] **TASK-010**: Write Dashboard component tests
+- [x] **TASK-010**: Write Dashboard component tests
   - Create `frontend/src/components/Dashboard.test.jsx`
   - Test rendering with mock data
   - Test loading states
@@ -81,7 +81,7 @@
   - Size: Medium
   - Dependencies: TASK-008, TASK-009
 
-- [ ] **TASK-011**: Write Chart component tests
+- [x] **TASK-011**: Write Chart component tests
   - Test RealTimeChart rendering
   - Test data updates
   - Size: Small
@@ -89,14 +89,14 @@
 
 ## E2E Tests
 
-- [ ] **TASK-012**: Setup Playwright
+- [x] **TASK-012**: Setup Playwright
   - Install @playwright/test
   - Create `frontend/e2e/playwright.config.js`
   - Configure base URL
   - Size: Small
   - Dependencies: None
 
-- [ ] **TASK-013**: Write dashboard E2E test
+- [x] **TASK-013**: Write dashboard E2E test
   - Create `frontend/e2e/dashboard.spec.js`
   - Test page loads
   - Test data displays
@@ -104,7 +104,7 @@
   - Size: Medium
   - Dependencies: TASK-012
 
-- [ ] **TASK-014**: Write historical data E2E test
+- [x] **TASK-014**: Write historical data E2E test
   - Test date range selection
   - Test chart updates
   - Size: Medium
@@ -112,7 +112,7 @@
 
 ## CI/CD Integration
 
-- [ ] **TASK-015**: Create GitHub Actions workflow
+- [x] **TASK-015**: Create GitHub Actions workflow
   - Create `.github/workflows/tests.yml`
   - Run backend tests
   - Run frontend tests
@@ -123,14 +123,14 @@
 
 ## Coverage and Reporting
 
-- [ ] **TASK-016**: Configure coverage reporting
+- [x] **TASK-016**: Configure coverage reporting
   - Setup pytest-cov for backend
   - Setup vitest coverage for frontend
   - Configure coverage thresholds (80%)
   - Size: Small
   - Dependencies: TASK-001, TASK-008
 
-- [ ] **TASK-017**: Document testing
+- [x] **TASK-017**: Document testing
   - Add testing section to README
   - Document how to run tests
   - Document test structure
