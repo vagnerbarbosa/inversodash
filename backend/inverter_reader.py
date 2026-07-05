@@ -158,6 +158,12 @@ class InverterReader:
                         pv_currents.append({"string_id": i+1, "current": val})
                         logger.info(f"PV String {i+1} Current: {val}A")
 
+            # Configurações dos painéis (do .env)
+            import os
+            panel_voc = float(os.getenv('PANEL_VOC', 48.72))  # Tensão circuito aberto
+            panel_vmp = float(os.getenv('PANEL_VMP', 40.59))  # Tensão max potência
+            panel_count_total = int(os.getenv('PANEL_COUNT', 8))  # Total instalado
+
             for pv in pv_voltages:
                 string_id = pv["string_id"]
                 voltage = round(pv["voltage"], 1)
@@ -169,16 +175,32 @@ class InverterReader:
                         break
                 # Calcular potência da string
                 power = round(voltage * current, 1) if current > 0 else 0
+
+                # Calcular número de painéis ativos baseado na tensão
+                # Usamos Vmp (tensão em operação) como referência
+                if voltage > 50:
+                    panels_active = round(voltage / panel_vmp)
+                    # Limitar ao total instalado
+                    panels_active = min(panels_active, panel_count_total)
+                else:
+                    panels_active = 0
+
                 data["pv_strings"].append({
                     "string_id": string_id,
                     "voltage": voltage,
                     "current": current,
-                    "power": power
+                    "power": power,
+                    "panels_total": panel_count_total,
+                    "panels_active": panels_active,
+                    "panel_wattage": int(os.getenv('PANEL_WATTAGE', 610))
                 })
 
             if pv_voltages:
                 data["pv"]["pv1_voltage"] = pv_voltages[0]["voltage"]
                 logger.info(f"PV Strings: {len(data['pv_strings'])}")
+                if data["pv_strings"]:
+                    panels_info = data["pv_strings"][0]
+                    logger.info(f"Painéis: {panels_info['panels_active']}/{panels_info['panels_total']} ativos")
 
             # PV Total Power (30037)
             regs = self.read_register(30037, 1)
@@ -187,6 +209,11 @@ class InverterReader:
                 if 100 < val < 20000:
                     data["pv"]["total_power"] = val
                     logger.info(f"PV Total Power: {val}W")
+
+            # Informações dos painéis
+            data["pv"]["panel_count"] = panel_count_total
+            data["pv"]["panel_wattage"] = int(os.getenv('PANEL_WATTAGE', 610))
+            data["pv"]["system_wattage"] = panel_count_total * int(os.getenv('PANEL_WATTAGE', 610))
 
             # === GRID DADOS ===
             # Grid Voltage (30101)

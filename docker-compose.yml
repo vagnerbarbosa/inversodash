@@ -50,6 +50,12 @@ services:
       - BANDEIRA_TARIFARIA=${BANDEIRA_TARIFARIA:-verde}
       - CUSTO_INSTALACAO=${CUSTO_INSTALACAO:-25000}
       - DATA_INSTALACAO=${DATA_INSTALACAO:-2026-06-28}
+      # Configurações dos painéis solares
+      - PANEL_COUNT=${PANEL_COUNT:-8}
+      - PANEL_WATTAGE=${PANEL_WATTAGE:-610}
+      - PANEL_VOC=${PANEL_VOC:-48.72}
+      - PANEL_VMP=${PANEL_VMP:-40.59}
+      - PANEL_BRAND=${PANEL_BRAND:-Hanersun}
     volumes:
       - ./backend:/app
     networks:
@@ -67,11 +73,6 @@ services:
       dockerfile: Dockerfile
     container_name: inversodash-frontend
     restart: unless-stopped
-    user: "1001:1001"
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
     ports:
       - "80:8080"
     depends_on:
