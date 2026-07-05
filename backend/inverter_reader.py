@@ -203,12 +203,20 @@ class InverterReader:
                     logger.info(f"Painéis: {panels_info['panels_active']}/{panels_info['panels_total']} ativos")
 
             # PV Total Power (30037)
+            # Sanity check: se corrente é zero, potência deve ser zero (modo noite)
+            has_pv_current = any(s.get("current", 0) > 0.1 for s in data["pv_strings"])
+
             regs = self.read_register(30037, 1)
             if regs:
                 val = regs[0]
                 if 100 < val < 20000:
-                    data["pv"]["total_power"] = val
-                    logger.info(f"PV Total Power: {val}W")
+                    # Se não há corrente mas o registrador mostra potência, ignorar (valor travado)
+                    if not has_pv_current:
+                        data["pv"]["total_power"] = 0
+                        logger.info(f"PV Total Power ignorado (modo noite): registrador={val}W, mas corrente=0A")
+                    else:
+                        data["pv"]["total_power"] = val
+                        logger.info(f"PV Total Power: {val}W")
 
             # Informações dos painéis
             data["pv"]["panel_count"] = panel_count_total
