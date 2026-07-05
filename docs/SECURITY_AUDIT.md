@@ -108,13 +108,38 @@ Nenhuma ação necessária. O warning do `npm audit` pode ser ignorado.
 
 ---
 
+## 🟢 Vulnerabilidades Corrigidas (Dependências de Desenvolvimento)
+
+### CVE-2025-71176 - pytest Temporary Directory
+
+**Severidade:** Moderada
+**Pacote:** pytest
+**Versão afetada:** < 9.0.3
+**Versão corrigida:** 9.0.3+
+**Status:** ✅ **CORRIGIDO**
+
+#### Descrição
+Uso de diretório temporário inseguro no pytest que poderia permitir ataques de symlink em ambientes compartilhados.
+
+#### Impacto no InversoDash
+- **Baixo risco:** Apenas afeta execução de testes
+- **Mitigação:** Ambiente de desenvolvimento controlado
+
+#### Fix Aplicado
+```python
+# requirements.txt
+pytest==9.0.3  # Atualizado de 7.4.3
+```
+
+---
+
 ## 📋 Pull Requests do Dependabot
 
 | PR | Pacote | Status | Ação |
 |----|--------|--------|------|
 | #2 | python-socketio + aiohttp | ✅ **MERGED** | Aplicado |
 | #4 | esbuild + vite | ✅ **CLOSED** | Duplicada |
-| #5 | pip group updates | ⏳ **OPEN** | Análise pendente |
+| #5 | python-dotenv + pytest | ✅ **MERGED** | Aplicado (CVE-2025-71176) |
 | #6 | vite 5.4.12 → 8.1.3 | ⏳ **OPEN** | Major update, requer testes |
 
 ---
@@ -128,12 +153,13 @@ Nenhuma ação necessária. O warning do `npm audit` pode ser ignorado.
 | python-socketio | 5.10.0 | 5.16.2 | ✅ Aplicado |
 | aiohttp | 3.9.0 | 3.14.1 | ✅ Aplicado |
 | vite | 5.0.0 | 5.4.12 | ✅ Aplicado |
+| python-dotenv | 1.0.0 | 1.2.2 | ✅ Aplicado |
+| pytest | 7.4.3 | 9.0.3 | ✅ Aplicado |
 
 ### Pendente de Análise ⚠️
 
 | PR | Pacote | De | Para | Status |
 |----|--------|-----|------|--------|
-| #5 | pip dependencies | várias | várias | ⏳ Análise |
 | #6 | vite | 5.4.12 | 8.1.3 | ⏳ Major update |
 
 ---
@@ -169,4 +195,4 @@ docker compose up -d
 ---
 
 **Última atualização:** 2026-07-05
-**Próxima revisão:** Após análise das PRs #5 e #6 pendentes
+**Próxima revisão:** Análise da PR #6 (Vite 8.x) quando houver tempo para testes extensivos
