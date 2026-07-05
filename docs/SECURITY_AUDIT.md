@@ -1,7 +1,8 @@
 # 🔒 Auditoria de Segurança - InversoDash
 
-**Data:** 2026-07-05  
-**Vulnerabilidades encontradas:** 43 (5 altas, 23 moderadas, 15 baixas)
+**Data:** 2026-07-05
+**Vulnerabilidades iniciais:** 43 (5 altas, 23 moderadas, 15 baixas)
+**Vulnerabilidades atuais:** 6 (1 alta, 5 moderadas)
 
 ---
 
@@ -10,20 +11,21 @@
 | Prioridade | Vulnerabilidade | Status | Ação |
 |------------|-----------------|--------|------|
 | 🔴 **Crítica** | python-socketio RCE (CVE-2025-61765) | ✅ **CORRIGIDO** | Atualizado para 5.16.2 |
-| 🟡 **Alta** | Vite CORS bypass (CVE-2025-24010) | ⚠️ **PENDENTE** | Requer update para 5.4.12 |
-| 🟡 **Alta** | Vite fs.deny bypass (CVE-2024-45811) | ⚠️ **PENDENTE** | Requer update para 5.4.12 |
+| 🟡 **Alta** | Vite CORS bypass (CVE-2025-24010) | ✅ **CORRIGIDO** | Atualizado para 5.4.12 |
+| 🟡 **Alta** | Vite fs.deny bypass (CVE-2024-45811) | ✅ **CORRIGIDO** | Atualizado para 5.4.12 |
 | 🟢 **Baixa** | esbuild CORS | ✅ **ACEITÁVEL** | Não afeta Vite em produção |
 
 ---
 
-## 🔴 Vulnerabilidades Críticas
+## 🔴 Vulnerabilidades Críticas (Corrigidas)
 
 ### CVE-2025-61765 - python-socketio RCE
 
-**Severidade:** Alta (CVSS 7.5)  
-**Pacote:** python-socketio  
-**Versão afetada:** 5.10.0  
+**Severidade:** Alta (CVSS 7.5)
+**Pacote:** python-socketio
+**Versão afetada:** 5.10.0
 **Versão corrigida:** 5.14.0+
+**Status:** ✅ **CORRIGIDO**
 
 #### Descrição
 O python-socketio usa o módulo `pickle` do Python para codificar mensagens entre servidores em deploys multi-servidor. Um atacante com acesso à fila de mensagens pode enviar um payload pickle craftizado que executa código Python arbitrário durante a desserialização.
@@ -41,14 +43,15 @@ python-socketio==5.16.2  # Atualizado de 5.10.0
 
 ---
 
-## 🟡 Vulnerabilidades Moderadas
+## 🟡 Vulnerabilidades Moderadas (Corrigidas)
 
 ### CVE-2025-24010 / GHSA-vg6x-rcgg-rjx6 - Vite CORS Bypass
 
-**Severidade:** Moderada (CVSS 6.5)  
-**Pacote:** vite  
-**Versão afetada:** 5.0.0 - 5.4.11  
+**Severidade:** Moderada (CVSS 6.5)
+**Pacote:** vite
+**Versão afetada:** 5.0.0 - 5.4.11
 **Versão corrigida:** 5.4.12+
+**Status:** ✅ **CORRIGIDO**
 
 #### Descrição
 O Vite permite que qualquer website envie requisições para o servidor de desenvolvimento e leia as respostas devido a configurações CORS permissivas e falta de validação do header Origin para conexões WebSocket.
@@ -58,19 +61,24 @@ O Vite permite que qualquer website envie requisições para o servidor de desen
 - **Não afeta produção:** `npm run build`
 - **Mitigação:** Uso em localhost/rede local
 
-#### Recomendação
-```bash
-npm install vite@5.4.12 --save-dev
+#### Fix Aplicado
+```json
+{
+  "devDependencies": {
+    "vite": "^5.4.12"
+  }
+}
 ```
 
 ---
 
 ### CVE-2024-45811 - Vite File System Access Bypass
 
-**Severidade:** Moderada (CVSS 4.8)  
-**Pacote:** vite  
-**Versão afetada:** <= 5.4.5  
+**Severidade:** Moderada (CVSS 4.8)
+**Pacote:** vite
+**Versão afetada:** <= 5.4.5
 **Versão corrigida:** 5.4.6+
+**Status:** ✅ **CORRIGIDO**
 
 #### Descrição
 A proteção `server.fs.deny` pode ser contornada adicionando `?import&raw` às URLs, permitindo a leitura de arquivos fora da lista de permissões do Vite.
@@ -85,8 +93,8 @@ A proteção `server.fs.deny` pode ser contornada adicionando `?import&raw` às 
 
 ### GHSA-67mh-4wv8-2f99 - esbuild CORS
 
-**Severidade:** Baixa (CVSS 5.3)  
-**Pacote:** esbuild  
+**Severidade:** Baixa (CVSS 5.3)
+**Pacote:** esbuild
 **Nota importante:** **NÃO AFETA VITE**
 
 #### Explicação
@@ -100,7 +108,18 @@ Nenhuma ação necessária. O warning do `npm audit` pode ser ignorado.
 
 ---
 
-## ✅ Plano de Correção
+## 📋 Pull Requests do Dependabot
+
+| PR | Pacote | Status | Ação |
+|----|--------|--------|------|
+| #2 | python-socketio + aiohttp | ✅ **MERGED** | Aplicado |
+| #4 | esbuild + vite | ✅ **CLOSED** | Duplicada |
+| #5 | pip group updates | ⏳ **OPEN** | Análise pendente |
+| #6 | vite 5.4.12 → 8.1.3 | ⏳ **OPEN** | Major update, requer testes |
+
+---
+
+## ✅ Plano de Correção - Status
 
 ### Já Aplicado ✅
 
@@ -108,12 +127,14 @@ Nenhuma ação necessária. O warning do `npm audit` pode ser ignorado.
 |--------|-----|------|--------|
 | python-socketio | 5.10.0 | 5.16.2 | ✅ Aplicado |
 | aiohttp | 3.9.0 | 3.14.1 | ✅ Aplicado |
+| vite | 5.0.0 | 5.4.12 | ✅ Aplicado |
 
-### Recomendado ⚠️
+### Pendente de Análise ⚠️
 
-| Pacote | De | Para | Risco | Prioridade |
-|--------|-----|------|-------|------------|
-| vite | 5.0.0 | 5.4.12 | Baixo | 🟡 Média |
+| PR | Pacote | De | Para | Status |
+|----|--------|-----|------|--------|
+| #5 | pip dependencies | várias | várias | ⏳ Análise |
+| #6 | vite | 5.4.12 | 8.1.3 | ⏳ Major update |
 
 ---
 
@@ -147,5 +168,5 @@ docker compose up -d
 
 ---
 
-**Última atualização:** 2026-07-05  
-**Próxima revisão:** Após aplicar updates pendentes
+**Última atualização:** 2026-07-05
+**Próxima revisão:** Após análise das PRs #5 e #6 pendentes
