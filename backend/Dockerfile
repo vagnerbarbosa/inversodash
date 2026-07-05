@@ -7,6 +7,9 @@ RUN apt-get update && apt-get install -y \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
+# Criar usuário não-root
+RUN groupadd -r appgroup && useradd -r -g appgroup -u 1000 appuser
+
 # Copiar requirements
 COPY requirements.txt .
 
@@ -16,8 +19,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copiar código
 COPY . .
 
-# Criar diretório para dados
-RUN mkdir -p /app/data
+# Criar diretório para dados e ajustar permissões
+RUN mkdir -p /app/data && \
+    chown -R appuser:appgroup /app
+
+# Mudar para usuário não-root
+USER appuser
 
 # Expor porta
 EXPOSE 8000

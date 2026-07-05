@@ -76,3 +76,15 @@ api: ## Testa endpoints da API
 
 network-info: ## Mostra IPs para acesso na rede local
 	@./scripts/show-network-info.sh
+
+test-unit: ## Executa testes unitários
+	@echo "🧪 Executando testes unitários..."
+	docker compose exec backend pytest tests/unit/ -v
+
+test-integration: ## Executa testes de integração
+	@echo "🧪 Executando testes de integração..."
+	docker compose exec backend pytest tests/integration/ -v
+
+test-coverage: ## Executa testes com cobertura
+	@echo "📊 Executando testes com cobertura..."
+	docker compose exec backend pytest --cov=. --cov-report=term-missing tests/

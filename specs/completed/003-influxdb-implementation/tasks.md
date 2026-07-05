@@ -2,7 +2,7 @@
 
 ## Infrastructure
 
-- [ ] **TASK-001**: Add InfluxDB to docker-compose.yml
+- [x] **TASK-001**: Add InfluxDB to docker-compose.yml
   - Add influxdb2 service with official image
   - Configure port mapping (8086)
   - Add volume for data persistence
@@ -10,7 +10,7 @@
   - Size: Small
   - Dependencies: None
 
-- [ ] **TASK-002**: Create InfluxDB initialization script
+- [x] **TASK-002**: Create InfluxDB initialization script
   - Create `backend/scripts/init_influxdb.py`
   - Configure organization, bucket, and token
   - Set up retention policies via API
@@ -19,13 +19,13 @@
 
 ## Backend Integration
 
-- [ ] **TASK-003**: Add influxdb-client to requirements
+- [x] **TASK-003**: Add influxdb-client to requirements
   - Add `influxdb-client>=1.36.0` to requirements.txt
   - Update Docker images
   - Size: Small
   - Dependencies: None
 
-- [ ] **TASK-004**: Create InfluxDB client wrapper
+- [x] **TASK-004**: Create InfluxDB client wrapper
   - Create `backend/services/influxdb_client.py`
   - Implement connection pooling
   - Add health check method
@@ -33,7 +33,7 @@
   - Size: Medium
   - Dependencies: TASK-003
 
-- [ ] **TASK-005**: Implement data writing service
+- [x] **TASK-005**: Implement data writing service
   - Create `backend/services/data_writer.py`
   - Write Modbus data as InfluxDB points
   - Batch writes for efficiency
@@ -41,7 +41,7 @@
   - Size: Medium
   - Dependencies: TASK-004
 
-- [ ] **TASK-006**: Implement query service
+- [x] **TASK-006**: Implement query service
   - Create `backend/services/data_query.py`
   - Query by time range
   - Support aggregation (mean, max, min)
@@ -51,14 +51,14 @@
 
 ## API Endpoints
 
-- [ ] **TASK-007**: Create /api/historical endpoint
+- [x] **TASK-007**: Create /api/historical endpoint
   - Accept query parameters: start, end, metrics[], aggregate
   - Validate date formats
   - Return time-series data array
   - Size: Medium
   - Dependencies: TASK-006
 
-- [ ] **TASK-008**: Add query parameter validation
+- [x] **TASK-008**: Add query parameter validation
   - Validate ISO 8601 date formats
   - Limit maximum query range (e.g., 30 days)
   - Sanitize metric names
@@ -67,14 +67,14 @@
 
 ## Retention & Downsampling
 
-- [ ] **TASK-009**: Configure retention policies
+- [x] **TASK-009**: Configure retention policies
   - Create 7-day retention for raw data
   - Create 30-day retention for hourly
   - Create 1-year retention for daily
   - Size: Small
   - Dependencies: TASK-002
 
-- [ ] **TASK-010**: Implement continuous queries
+- [x] **TASK-010**: Implement continuous queries
   - Create hourly aggregation task
   - Create daily aggregation task
   - Schedule via InfluxDB tasks API
@@ -83,14 +83,14 @@
 
 ## Frontend Integration
 
-- [ ] **TASK-011**: Create historical data API client
+- [x] **TASK-011**: Create historical data API client
   - Add function to fetch historical data
   - Handle date range parameters
   - Add error handling
   - Size: Small
   - Dependencies: TASK-007
 
-- [ ] **TASK-012**: Add date range selector to dashboard
+- [x] **TASK-012**: Add date range selector to dashboard
   - Create DateRangePicker component
   - Integrate with historical data fetching
   - Update charts on range change
@@ -99,14 +99,14 @@
 
 ## Testing & Documentation
 
-- [ ] **TASK-013**: Write integration tests
+- [x] **TASK-013**: Write integration tests
   - Test write operations
   - Test query operations
   - Test retention policy enforcement
   - Size: Medium
   - Dependencies: TASK-005, TASK-006
 
-- [ ] **TASK-014**: Update documentation
+- [x] **TASK-014**: Update documentation
   - Document InfluxDB schema
   - Add API endpoint documentation
   - Include setup instructions

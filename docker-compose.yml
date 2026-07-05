@@ -26,6 +26,15 @@ services:
       dockerfile: Dockerfile
     container_name: inversodash-backend
     restart: unless-stopped
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
     ports:
       - "8000:8000"
     environment:
@@ -58,8 +67,13 @@ services:
       dockerfile: Dockerfile
     container_name: inversodash-frontend
     restart: unless-stopped
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
-      - "80:80"
+      - "80:8080"
     depends_on:
       - backend
     networks:

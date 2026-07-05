@@ -7,11 +7,12 @@ import logging
 import os
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, HTTPException, status, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, validator, constr, confloat
 from influxdb_client import InfluxDBClient, Point
 from influxdb_client.client.write_api import SYNCHRONOUS
 import schedule
@@ -25,6 +26,92 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+# ============ PYDANTIC MODELS ============
+
+class InverterStatusResponse(BaseModel):
+    """Modelo de resposta para status do inversor"""
+    timestamp: str
+    connected: bool
+    pv: Dict[str, Any]
+    pv_strings: List[Dict[str, Any]]
+    grid: Dict[str, Any]
+    power: Dict[str, Any]
+    meter: Dict[str, Any]
+    temperature: Dict[str, Any]
+    status: Dict[str, Any]
+    energy: Dict[str, Any]
+    diagnostics: Dict[str, Any]
+    error: Optional[str] = None
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "timestamp": "2026-07-05T15:00:00",
+                "connected": True,
+                "pv": {"total_power": 3500, "pv1_voltage": 350.5},
+                "energy": {"daily": 18.5, "total": 230.0}
+            }
+        }
+
+
+class HistoryQueryParams(BaseModel):
+    """Parâmetros de consulta para histórico"""
+    minutes: int = Field(default=60, ge=1, le=10080, description="Minutos de histórico (1-10080)")
+
+    @validator('minutes')
+    def validate_minutes(cls, v):
+        if v < 1:
+            raise ValueError('minutes deve ser pelo menos 1')
+        if v > 10080:  # 7 dias
+            raise ValueError('minutes não pode exceder 10080 (7 dias)')
+        return v
+
+
+class EnergyStatsQueryParams(BaseModel):
+    """Parâmetros de consulta para estatísticas de energia"""
+    period: str = Field(default="day", pattern="^(day|week|month|year)$")
+
+    @validator('period')
+    def validate_period(cls, v):
+        allowed = ['day', 'week', 'month', 'year']
+        if v not in allowed:
+            raise ValueError(f'period deve ser um de: {", ".join(allowed)}')
+        return v
+
+
+class EconomyStatsResponse(BaseModel):
+    """Modelo de resposta para estatísticas de economia"""
+    tarifa_atual: float = Field(..., ge=0)
+    bandeira: str
+    custo_instalacao: float = Field(..., ge=0)
+    data_instalacao: str
+    daily: Dict[str, float]
+    monthly: Dict[str, float]
+    yearly: Dict[str, float]
+    total: Dict[str, float]
+    payback: Dict[str, Any]
+    projection_25y: float
+
+
+class HealthCheckResponse(BaseModel):
+    """Modelo de resposta para health check"""
+    status: str
+    timestamp: str
+    version: Optional[str] = "1.0.0"
+
+
+class WebSocketMessage(BaseModel):
+    """Modelo para mensagens WebSocket"""
+    action: Optional[str] = Field(None, pattern="^(refresh|ping)$")
+    timestamp: Optional[str] = None
+
+    @validator('action')
+    def validate_action(cls, v):
+        if v is not None and v not in ['refresh', 'ping']:
+            raise ValueError('action deve ser "refresh" ou "ping"')
+        return v
+
 
 # Configurações do InfluxDB
 INFLUXDB_URL = os.getenv('INFLUXDB_URL', 'http://influxdb:8086')
@@ -274,16 +361,24 @@ app.add_middleware(
 
 # ============= ROTAS API =============
 
-@app.get("/api/status")
+@app.get("/api/status", response_model=InverterStatusResponse)
 async def get_status():
-    """Retorna status atual do inversor"""
+    """
+    Retorna status atual do inversor.
+
+    Inclui dados de geração PV, grid, temperaturas, energia e diagnósticos.
+    """
     return current_data
 
 
 @app.get("/api/history")
-async def get_history(minutes: int = 60):
-    """Retorna histórico de dados"""
-    cutoff = now_brazil() - timedelta(minutes=minutes)
+async def get_history(params: HistoryQueryParams = Depends()):
+    """
+    Retorna histórico de dados.
+
+    - **minutes**: Quantidade de minutos de histórico (1-10080, padrão: 60)
+    """
+    cutoff = now_brazil() - timedelta(minutes=params.minutes)
     filtered = [
         d for d in historical_data
         if datetime.fromisoformat(d.get("timestamp", "1970-01-01")) > cutoff
@@ -560,16 +655,20 @@ def calculate_energy_stats(period: str) -> Dict[str, Any]:
 
 
 @app.get("/api/stats/energy")
-async def get_energy_stats(period: str = "day"):
+async def get_energy_stats(params: EnergyStatsQueryParams = Depends()):
     """
     Retorna estatísticas de energia por período.
 
-    Períodos válidos: day, week, month, year
-    """
-    if period not in ["day", "week", "month", "year"]:
-        return {"error": "Período inválido. Use: day, week, month, year"}
+    - **period**: Período de agregação (day, week, month, year)
 
-    stats = calculate_energy_stats(period)
+    Retorna:
+    - **current**: Valor atual do período (kWh)
+    - **previous**: Valor do período anterior (kWh)
+    - **average**: Média (kWh)
+    - **change_percent**: Variação percentual (%)
+    - **peak_day**: Dia de pico com data e energia
+    """
+    stats = calculate_energy_stats(params.period)
     return stats
 
 
@@ -781,11 +880,20 @@ def calculate_economy_from_memory():
     return stats
 
 
-@app.get("/api/economy")
+class EconomyConfigUpdate(BaseModel):
+    """Modelo para atualização de configuração de economia"""
+    tarifa_kwh: Optional[confloat(gt=0, lt=10)] = Field(None, description="Tarifa por kWh em R$")
+    bandeira: Optional[constr(pattern="^(verde|amarela|vermelha_p1|vermelha_p2)$")] = Field(None, description="Bandeira tarifária")
+    custo_instalacao: Optional[confloat(gt=0)] = Field(None, description="Custo total da instalação em R$")
+    data_instalacao: Optional[constr(pattern="^\\d{4}-\\d{2}-\\d{2}$")] = Field(None, description="Data de instalação (YYYY-MM-DD)")
+
+
+@app.get("/api/economy", response_model=EconomyStatsResponse)
 async def get_economy_stats():
     """
     Retorna estatísticas de economia em reais.
-    Inclui economia diária, mensal, anual e total.
+
+    Inclui economia diária, mensal, anual, total e projeção de 25 anos.
     """
     stats = calculate_economy_stats()
     return stats
@@ -803,46 +911,45 @@ async def get_economy_config():
 
 
 @app.post("/api/economy/config")
-async def update_economy_config(config: dict):
+async def update_economy_config(config: EconomyConfigUpdate):
     """
     Atualiza configuração de economia.
 
-    Exemplo de payload:
-    {
-        "tarifa_kwh": 0.77,
-        "bandeira": "verde",
-        "custo_instalacao": 25000,
-        "data_instalacao": "2024-01-15"
-    }
+    Campos opcionais - apenas envie os que deseja atualizar.
     """
     global economy_config
 
     try:
-        if 'tarifa_kwh' in config:
-            economy_config['tarifa_kwh'] = float(config['tarifa_kwh'])
-        if 'bandeira' in config:
-            if config['bandeira'] in BANDEIRA_ACRESCIMO:
-                economy_config['bandeira'] = config['bandeira']
-            else:
-                return {"error": f"Bandeira inválida. Use: {list(BANDEIRA_ACRESCIMO.keys())}"}
-        if 'custo_instalacao' in config:
-            economy_config['custo_instalacao'] = float(config['custo_instalacao'])
-        if 'data_instalacao' in config:
-            # Validar formato de data
-            datetime.strptime(config['data_instalacao'], '%Y-%m-%d')
-            economy_config['data_instalacao'] = config['data_instalacao']
+        update_data = config.dict(exclude_unset=True)
+
+        if 'tarifa_kwh' in update_data:
+            economy_config['tarifa_kwh'] = update_data['tarifa_kwh']
+        if 'bandeira' in update_data:
+            economy_config['bandeira'] = update_data['bandeira']
+        if 'custo_instalacao' in update_data:
+            economy_config['custo_instalacao'] = update_data['custo_instalacao']
+        if 'data_instalacao' in update_data:
+            economy_config['data_instalacao'] = update_data['data_instalacao']
 
         return {"success": True, "config": economy_config}
     except Exception as e:
-        return {"error": str(e)}
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 # ============= HEALTH CHECK =============
 
-@app.get("/health")
+@app.get("/health", response_model=HealthCheckResponse)
 async def health_check():
-    """Health check endpoint"""
-    return {"status": "healthy", "timestamp": now_brazil().isoformat()}
+    """
+    Health check endpoint.
+
+    Retorna status da aplicação e timestamp atual.
+    """
+    return {
+        "status": "healthy",
+        "timestamp": now_brazil().isoformat(),
+        "version": "1.0.0"
+    }
 
 
 # ============= DEBUG ENDPOINTS =============
