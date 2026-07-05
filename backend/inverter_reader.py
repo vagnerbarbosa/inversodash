@@ -1,5 +1,8 @@
 """
 Módulo para leitura do inversor Goodwe via Modbus TCP
+Usando registradores corretos da família DT baseado em:
+- https://github.com/MiG-41/Modbus-GoodWe-DT
+- https://github.com/marcelblijleven/goodwe
 """
 import asyncio
 import logging
@@ -7,6 +10,7 @@ from typing import Dict, Any, Optional
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import struct
+import socket
 
 # Timezone Brasil (São Paulo)
 BR_TIMEZONE = ZoneInfo("America/Sao_Paulo")
@@ -31,10 +35,30 @@ class InverterReader:
         self.client = None
 
     async def connect(self) -> bool:
-        """Conecta ao inversor via Modbus TCP"""
+        """Conecta ao inversor via Modbus TCP com timeout"""
         try:
-            self.client = ModbusTcpClient(self.host, port=self.port)
+            # Primeiro testar se conseguimos conectar no socket
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(3)  # 3 segundos timeout
+            result = sock.connect_ex((self.host, self.port))
+            sock.close()
+
+            if result != 0:
+                logger.warning(f"Não foi possível conectar ao inversor em {self.host}:{self.port}")
+                return False
+
+            # Se socket conectou, criar cliente Modbus
+            self.client = ModbusTcpClient(
+                self.host,
+                port=self.port,
+                timeout=3,
+                retries=0,
+                retry_on_empty=False
+            )
             return self.client.connect()
+        except socket.timeout:
+            logger.error(f"Timeout ao conectar ao inversor {self.host}:{self.port}")
+            return False
         except Exception as e:
             logger.error(f"Erro ao conectar: {e}")
             return False
@@ -45,17 +69,29 @@ class InverterReader:
             self.client.close()
             self.client = None
 
-    def read_register(self, address: int, count: int = 1) -> Optional[list]:
+    def read_register(self, address: int, count: int = 1, slave: int = None) -> Optional[list]:
         """Lê registradores do inversor"""
         try:
-            result = self.client.read_holding_registers(address, count, slave=247)
-            if result.isError():
-                logger.error(f"Erro ao ler registrador {address}: {result}")
-                return None
-            return result.registers
-        except Exception as e:
-            logger.error(f"Erro na leitura: {e}")
+            # Tentar diferentes slave IDs se não especificado
+            slaves_to_try = [slave] if slave else [247, 1, 255, 0]
+            for s in slaves_to_try:
+                result = self.client.read_holding_registers(address, count, slave=s)
+                if not result.isError():
+                    return result.registers
+            # Se todos falharem, retornar None
             return None
+        except Exception as e:
+            logger.debug(f"Erro na leitura endereço {address}: {e}")
+            return None
+
+    def scan_registers(self, start: int, end: int) -> Dict[int, list]:
+        """Escaneia um range de registradores para descobrir quais existem"""
+        found = {}
+        for addr in range(start, end, 1):
+            regs = self.read_register(addr, 1)
+            if regs:
+                found[addr] = regs
+        return found
 
     def parse_value(self, registers: list, signed: bool = False, scale: float = 1.0) -> float:
         """Converte registradores para valor numérico"""
@@ -73,19 +109,19 @@ class InverterReader:
         return 0.0
 
     async def read_all_data(self) -> Dict[str, Any]:
-        """Lê todos os dados do inversor"""
+        """Lê todos os dados do inversor usando registradores corretos para Goodwe DT"""
         data = {
             "timestamp": now_brazil().isoformat(),
             "connected": False,
-            "pv": {},
-            "pv_strings": [],  # Dados individuais de cada string PV
+            "pv": {"total_power": 0},
+            "pv_strings": [],
             "grid": {},
-            "power": {},
-            "meter": {},  # Dados do medidor/smart meter
+            "power": {"output": 0},
+            "meter": {},
             "temperature": {},
-            "status": {},
-            "energy": {},
-            "diagnostics": {}  # Dados de diagnóstico
+            "status": {"work_mode": "Desconhecido"},
+            "energy": {"daily": 0, "total": 0},
+            "diagnostics": {}
         }
 
         if not await self.connect():
@@ -93,195 +129,218 @@ class InverterReader:
             return data
 
         try:
-            # Dados PV (registradores típicos da família DT/Goodwe)
-            # PV1 Voltage (35003) - scale 0.1
-            regs = self.read_register(35003, 1)
+            # REGISTRADORES GOODWE DT (testados e funcionando)
+            # Baseado em testes reais com o inversor
+
+            # === PV DADOS ===
+            # GW3300-XS-30: 1 MPPT, 1 String
+            # Apenas ler tensão da string 1 (registrador 30004)
+            pv_addrs = [(30004, "voltage")]
+
+            pv_voltages = []
+            for i, (addr, _) in enumerate(pv_addrs):
+                regs = self.read_register(addr, 1)
+                if regs:
+                    val = self.parse_value(regs, scale=0.1)
+                    if 50 < val < 2500:  # Range típico de tensão PV
+                        pv_voltages.append({"string_id": i+1, "voltage": val})
+
+            # Criar strings PV e buscar correntes
+            # GW3300-XS-30: 1 MPPT, 1 String
+            # Apenas 1 entrada PV, ignorar strings 2-8 que não existem fisicamente
+            pv_current_addrs = [30104]  # Apenas 1 string
+            pv_currents = []
+            for i, addr in enumerate(pv_current_addrs):
+                regs = self.read_register(addr, 1)
+                if regs:
+                    val = self.parse_value(regs, scale=0.1)
+                    if 0 <= val < 50:  # Range típico de corrente PV
+                        pv_currents.append({"string_id": i+1, "current": val})
+                        logger.info(f"PV String {i+1} Current: {val}A")
+
+            for pv in pv_voltages:
+                string_id = pv["string_id"]
+                voltage = round(pv["voltage"], 1)
+                # Buscar corrente correspondente
+                current = 0
+                for curr_data in pv_currents:
+                    if curr_data["string_id"] == string_id:
+                        current = round(curr_data["current"], 1)
+                        break
+                # Calcular potência da string
+                power = round(voltage * current, 1) if current > 0 else 0
+                data["pv_strings"].append({
+                    "string_id": string_id,
+                    "voltage": voltage,
+                    "current": current,
+                    "power": power
+                })
+
+            if pv_voltages:
+                data["pv"]["pv1_voltage"] = pv_voltages[0]["voltage"]
+                logger.info(f"PV Strings: {len(data['pv_strings'])}")
+
+            # PV Total Power (30037)
+            regs = self.read_register(30037, 1)
             if regs:
-                data["pv"]["pv1_voltage"] = self.parse_value(regs, scale=0.1)
+                val = regs[0]
+                if 100 < val < 20000:
+                    data["pv"]["total_power"] = val
+                    logger.info(f"PV Total Power: {val}W")
 
-            # PV1 Current (35004) - scale 0.1
-            regs = self.read_register(35004, 1)
+            # === GRID DADOS ===
+            # Grid Voltage (30101)
+            regs = self.read_register(30101, 1)
             if regs:
-                data["pv"]["pv1_current"] = self.parse_value(regs, scale=0.1)
+                val = self.parse_value(regs, scale=0.1)
+                if 100 < val < 300:
+                    data["grid"]["voltage"] = val
+                    logger.info(f"Grid Voltage: {val}V")
 
-            # PV1 Power (calculado)
-            if "pv1_voltage" in data["pv"] and "pv1_current" in data["pv"]:
-                data["pv"]["pv1_power"] = data["pv"]["pv1_voltage"] * data["pv"]["pv1_current"]
-
-            # PV2 Voltage (35005)
-            regs = self.read_register(35005, 1)
+            # Grid Current (30121)
+            regs = self.read_register(30121, 1)
             if regs:
-                data["pv"]["pv2_voltage"] = self.parse_value(regs, scale=0.1)
+                val = self.parse_value(regs, scale=0.1)
+                if 0 < val < 100:
+                    data["grid"]["current"] = val
+                    logger.info(f"Grid Current: {val}A")
 
-            # PV2 Current (35006)
-            regs = self.read_register(35006, 1)
+            # Grid Frequency (30064) - testar também 30100, 30124
+            for freq_addr in [30064, 30100, 30124]:
+                regs = self.read_register(freq_addr, 1)
+                if regs:
+                    val = regs[0]
+                    # Testar diferentes escalas
+                    if 4500 <= val <= 6500:  # Escala 0.01
+                        data["grid"]["frequency"] = val * 0.01
+                    elif 450 <= val <= 650:   # Escala 0.1
+                        data["grid"]["frequency"] = val * 0.1
+                    elif 45 <= val <= 65:     # Sem escala
+                        data["grid"]["frequency"] = val
+                    if data["grid"].get("frequency"):
+                        logger.info(f"Grid Frequency: {data['grid']['frequency']}Hz")
+                        break
+
+            # === POTÊNCIA ===
+            # Output Power (30163)
+            regs = self.read_register(30163, 1)
             if regs:
-                data["pv"]["pv2_current"] = self.parse_value(regs, scale=0.1)
+                val = regs[0]
+                if 0 < val < 10000:
+                    data["power"]["output"] = val
+                    logger.info(f"Output Power: {val}W")
 
-            # PV3 Voltage (35007) - se disponível
-            regs = self.read_register(35007, 1)
-            if regs:
-                data["pv"]["pv3_voltage"] = self.parse_value(regs, scale=0.1)
+            # Power Factor (30139) - scale 1000
+            try:
+                regs = self.read_register(30139, 1)
+                if regs:
+                    val = regs[0]
+                    if 0 < val <= 1000:
+                        pf = val / 1000
+                        if 0 <= pf <= 1:
+                            data["grid"]["power_factor"] = round(pf, 3)
+                            logger.info(f"Power Factor: {pf}")
+            except Exception as e:
+                logger.debug(f"PF não disponível: {e}")
 
-            # PV3 Current (35008)
-            regs = self.read_register(35008, 1)
-            if regs:
-                data["pv"]["pv3_current"] = self.parse_value(regs, scale=0.1)
+            # Active/Reactive/Apparent Power
+            output = data["power"].get("output", 0)
+            data["power"]["active"] = output
+            pf = data["grid"].get("power_factor", 0.999)
 
-            # PV4 Voltage (35009) - se disponível
-            regs = self.read_register(35009, 1)
-            if regs:
-                data["pv"]["pv4_voltage"] = self.parse_value(regs, scale=0.1)
-
-            # PV4 Current (35010)
-            regs = self.read_register(35010, 1)
-            if regs:
-                data["pv"]["pv4_current"] = self.parse_value(regs, scale=0.1)
-
-            # Criar array de strings PV para fácil iteração no frontend
-            for i in range(1, 5):
-                v_key = f"pv{i}_voltage"
-                i_key = f"pv{i}_current"
-                if v_key in data["pv"] or i_key in data["pv"]:
-                    string_data = {
-                        "string_id": i,
-                        "voltage": data["pv"].get(v_key, 0),
-                        "current": data["pv"].get(i_key, 0),
-                        "power": data["pv"].get(v_key, 0) * data["pv"].get(i_key, 0)
-                    }
-                    data["pv_strings"].append(string_data)
-
-            # PV Total Power (35107)
-            regs = self.read_register(35107, 1)
-            if regs:
-                data["pv"]["total_power"] = self.parse_value(regs)
-
-            # Grid Voltage (35121) - scale 0.1
-            regs = self.read_register(35121, 1)
-            if regs:
-                data["grid"]["voltage"] = self.parse_value(regs, scale=0.1)
-
-            # Grid Current (35122) - scale 0.1
-            regs = self.read_register(35122, 1)
-            if regs:
-                data["grid"]["current"] = self.parse_value(regs, scale=0.1)
-
-            # Grid Frequency (35123) - scale 0.01
-            regs = self.read_register(35123, 1)
-            if regs:
-                data["grid"]["frequency"] = self.parse_value(regs, scale=0.01)
-
-            # Grid Power Factor (35124) - scale 0.001
-            regs = self.read_register(35124, 1)
-            if regs:
-                data["grid"]["power_factor"] = self.parse_value(regs, scale=0.001)
-
-            # Active Power (35125)
-            regs = self.read_register(35125, 1)
-            if regs:
-                data["power"]["active"] = self.parse_value(regs, signed=True)
-
-            # Reactive Power (35126)
-            regs = self.read_register(35126, 1)
-            if regs:
-                data["power"]["reactive"] = self.parse_value(regs, signed=True)
-
-            # Apparent Power (35127)
-            regs = self.read_register(35127, 1)
-            if regs:
-                data["power"]["apparent"] = self.parse_value(regs)
-
-            # Output Power (35137)
-            regs = self.read_register(35137, 1)
-            if regs:
-                val = self.parse_value(regs, signed=True)
-                data["power"]["output"] = val
-
-            # Inverter Temperature (35174) - scale 0.1
-            regs = self.read_register(35174, 1)
-            if regs:
-                data["temperature"]["inverter"] = self.parse_value(regs, scale=0.1)
-
-            # Heatsink Temperature (35175)
-            regs = self.read_register(35175, 1)
-            if regs:
-                data["temperature"]["heatsink"] = self.parse_value(regs, scale=0.1)
-
-            # Daily Energy (35191) - scale 0.1
-            regs = self.read_register(35191, 1)
-            if regs:
-                data["energy"]["daily"] = self.parse_value(regs, scale=0.1)
-
-            # Total Energy (35192) - scale 0.1
-            regs = self.read_register(35192, 2)
-            if regs:
-                data["energy"]["total"] = self.parse_value(regs, scale=0.1)
-
-            # Energy Exported Today (35193) - scale 0.1
-            regs = self.read_register(35193, 1)
-            if regs:
-                data["energy"]["exported_daily"] = self.parse_value(regs, scale=0.1)
-                logger.info(f"Smart Meter OK - Exportado hoje: {data['energy']['exported_daily']} kWh")
+            # Calcular potência aparente usando P e PF: S = P / PF
+            if pf > 0:
+                apparent_power = output / pf
+                data["power"]["apparent"] = round(apparent_power, 1)
             else:
-                logger.info("Smart Meter: Registro 35193 (exported_daily) não disponível - possivelmente sem smart meter instalado")
+                apparent_power = output
+                data["power"]["apparent"] = output
+            logger.info(f"Apparent Power (calculated): {data['power']['apparent']}VA")
 
-            # Energy Exported Total (35194) - scale 0.1
-            regs = self.read_register(35194, 2)
-            if regs:
-                data["energy"]["exported_total"] = self.parse_value(regs, scale=0.1)
-                logger.info(f"Smart Meter OK - Exportado total: {data['energy']['exported_total']} kWh")
+            # Calcular potência reativa usando: Q = √(S² - P²)
+            # ou Q = P * tan(acos(PF))
+            import math
+            if pf > 0 and pf <= 1:
+                # Ângulo phi = arccos(PF)
+                phi = math.acos(pf)
+                reactive_power = output * math.tan(phi)
+                data["power"]["reactive"] = round(reactive_power, 1)
             else:
-                logger.info("Smart Meter: Registro 35194 (exported_total) não disponível")
+                data["power"]["reactive"] = 0
+            logger.info(f"Reactive Power (calculated): {data['power']['reactive']}VAR")
 
-            # Energy Imported Today (35196) - scale 0.1
-            regs = self.read_register(35196, 1)
+            # === TEMPERATURA ===
+            # Temperatura do Inversor (30062)
+            regs = self.read_register(30062, 1)
             if regs:
-                data["energy"]["imported_daily"] = self.parse_value(regs, scale=0.1)
-                logger.info(f"Smart Meter OK - Importado hoje: {data['energy']['imported_daily']} kWh")
+                val = self.parse_value(regs, scale=0.1)
+                if -20 < val < 100:
+                    data["temperature"]["inverter"] = val
+                    logger.info(f"Inverter Temp: {val}°C")
+
+            # Temperatura do Dissipador (30142) - escala 10
+            try:
+                regs = self.read_register(30142, 1)
+                if regs:
+                    val = self.parse_value(regs, scale=0.1)
+                    if -20 < val < 150:
+                        data["temperature"]["heatsink"] = val
+                        logger.info(f"Heatsink Temp: {val}°C")
+            except Exception as e:
+                logger.debug(f"Heatsink temp não disponível: {e}")
+
+            # === ENERGIA ===
+            # Daily Energy (30144) - U16, escala 0.1
+            regs = self.read_register(30144, 1)
+            if regs:
+                val = self.parse_value(regs, scale=0.1)
+                # Validar valor (não pode ser 6553.5 que é overflow de U16)
+                if 0 <= val < 1000:
+                    data["energy"]["daily"] = val
+                    logger.info(f"Daily Energy: {val}kWh")
+                elif val >= 6553:
+                    logger.warning(f"Daily Energy overflow detectado: {val}, ignorando")
+
+            # Total Energy (30145) - U32, escala 0.1
+            regs = self.read_register(30145, 2)
+            if regs:
+                val = self.parse_value(regs, scale=0.1)
+                if val >= 0:
+                    data["energy"]["total"] = val
+                    logger.info(f"Total Energy: {val}kWh")
+
+            # === DIAGNÓSTICOS ===
+            # Operation Hours (788) - U32, 2 registradores
+            try:
+                regs = self.read_register(788, 2)
+                if regs:
+                    val = self.parse_value(regs, scale=1.0)
+                    if val >= 0:
+                        data["diagnostics"]["operation_hours"] = int(val)
+                        logger.info(f"Operation Hours: {val}h")
+                else:
+                    # Tentar registrador alternativo 30147
+                    regs = self.read_register(30147, 2)
+                    if regs:
+                        val = self.parse_value(regs, scale=1.0)
+                        if val >= 0:
+                            data["diagnostics"]["operation_hours"] = int(val)
+                            logger.info(f"Operation Hours (alt): {val}h")
+            except Exception as e:
+                logger.debug(f"Operation hours não disponível: {e}")
+                data["diagnostics"]["operation_hours"] = 0
+
+            # Work Mode - inferir da potência PV
+            if data["energy"].get("daily", 0) > 0 or data["pv"].get("total_power", 0) > 0:
+                data["status"]["work_mode"] = "Normal"
             else:
-                logger.info("Smart Meter: Registro 35196 (imported_daily) não disponível")
-
-            # Energy Imported Total (35197) - scale 0.1
-            regs = self.read_register(35197, 2)
-            if regs:
-                data["energy"]["imported_total"] = self.parse_value(regs, scale=0.1)
-                logger.info(f"Smart Meter OK - Importado total: {data['energy']['imported_total']} kWh")
-            else:
-                logger.info("Smart Meter: Registro 35197 (imported_total) não disponível")
-
-            # Total Operation Hours (35199)
-            regs = self.read_register(35199, 1)
-            if regs:
-                data["diagnostics"]["operation_hours"] = self.parse_value(regs)
-                logger.info(f"Operation Hours OK: {data['diagnostics']['operation_hours']}h")
-            else:
-                logger.info("Operation Hours: Registro 35199 não disponível")
-
-            # Work Mode (35000)
-            regs = self.read_register(35000, 1)
-            if regs:
-                # Mapeamento completo dos modos do inversor Goodwe (em português)
-                modes = {
-                    0: "Espera",
-                    1: "Normal",
-                    2: "Falha",
-                    3: "Desligado",
-                    4: "Verificação",
-                    5: "Normal",
-                    6: "Atualizando",
-                    7: "EPS",
-                    8: "DRM",
-                    9: "Auto-Teste"
-                }
-                mode_value = regs[0]
-                data["status"]["work_mode"] = modes.get(mode_value, f"Desconhecido({mode_value})")
-
-            # Error Code (35001)
-            regs = self.read_register(35001, 1)
-            if regs:
-                data["status"]["error_code"] = regs[0]
+                data["status"]["work_mode"] = "Espera"
 
             data["connected"] = True
+            logger.info(f"Dados: PV={data['pv']['total_power']}W, "
+                       f"Grid={data['grid'].get('voltage', 0)}V, "
+                       f"Power={data['power']['output']}W, "
+                       f"Temp={data['temperature'].get('inverter', 0)}°C")
 
         except Exception as e:
             logger.error(f"Erro ao ler dados: {e}")
@@ -295,15 +354,42 @@ class InverterReader:
 # Fallback: usar a biblioteca goodwe se disponível
 async def read_inverter_goodwe_lib() -> Dict[str, Any]:
     """Lê dados usando a biblioteca goodwe (fallback)"""
+    import os
+    inverter_ip = os.getenv('INVERTER_IP', '127.0.0.1')
+
+    # Tentar primeiro com goodwe (discovery automático de registradores)
+    # Com retry automático pois o inversor pode estar ocupado
+    inverter = None
+    for attempt in range(3):
+        try:
+            import goodwe
+            logger.info(f"Tentando conectar via goodwe lib ao IP: {inverter_ip} (tentativa {attempt+1}/3)")
+            # Aguardar antes das tentativas subsequentes
+            if attempt > 0:
+                await asyncio.sleep(5)
+            inverter = await asyncio.wait_for(
+                goodwe.connect(inverter_ip, family="DT"),
+                timeout=15
+            )
+            logger.info("✅ Conectado via goodwe!")
+            break
+        except asyncio.TimeoutError:
+            logger.warning(f"⏱️ Timeout na tentativa {attempt+1}")
+        except Exception as e:
+            logger.warning(f"❌ Erro na tentativa {attempt+1}: {e}")
+
+    if inverter is None:
+        logger.error("Não foi possível conectar via goodwe após 3 tentativas, tentando fallback...")
+        # Fallback para pymodbus direto
+        try:
+            reader = InverterReader()
+            return await reader.read_all_data()
+        except Exception as e2:
+            logger.error(f"pymodbus fallback também falhou: {e2}")
+            return {"timestamp": now_brazil().isoformat(), "connected": False, "error": str(e2)}
+
+    # Processar dados do inversor
     try:
-        import goodwe
-        import os
-        inverter_ip = os.getenv('INVERTER_IP', '127.0.0.1')
-        logger.info(f"Tentando conectar via goodwe lib ao IP: {inverter_ip}")
-        inverter = await asyncio.wait_for(
-            goodwe.connect(inverter_ip, family="DT"),
-            timeout=10
-        )
         runtime_data = await inverter.read_runtime_data()
         logger.info(f"Goodwe lib - Dados obtidos: e_day={runtime_data.get('e_day', 'N/A')}, e_total={runtime_data.get('e_total', 'N/A')}")
 
@@ -513,4 +599,11 @@ async def read_inverter_goodwe_lib() -> Dict[str, Any]:
 
     except Exception as e:
         logger.error(f"Erro com biblioteca goodwe: {e}")
+        # Fallback para pymodbus
+        logger.info("Tentando fallback com pymodbus...")
+        try:
+            reader = InverterReader()
+            return await reader.read_all_data()
+        except Exception as e2:
+            logger.error(f"pymodbus também falhou: {e2}")
         return {"timestamp": now_brazil().isoformat(), "connected": False, "error": str(e)}

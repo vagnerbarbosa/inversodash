@@ -152,42 +152,65 @@ websocket_clients: List[WebSocket] = []
 
 
 async def read_inverter_data():
-    """Lê dados do inversor periodicamente"""
+    """Lê dados do inversor periodicamente com timeout"""
     global current_data, historical_data
 
+    data = None
+
+    # PULAR goodwe - ir direto para pymodbus (mais rápido e confiável)
+    # A biblioteca goodwe tem delays internos muito longos
     try:
-        # Tentar usar a biblioteca goodwe primeiro
-        data = await read_inverter_goodwe_lib()
+        reader = InverterReader()
+        data = await asyncio.wait_for(reader.read_all_data(), timeout=10.0)
+    except asyncio.TimeoutError:
+        logger.error("Timeout na leitura Modbus")
+        data = {
+            "timestamp": now_brazil().isoformat(),
+            "connected": False,
+            "error": "Timeout na leitura",
+            "pv": {"total_power": 0},
+            "grid": {},
+            "power": {"output": 0},
+            "temperature": {},
+            "energy": {"daily": 0, "total": 0},
+            "status": {"work_mode": "Desconhecido"}
+        }
+    except Exception as e:
+        logger.error(f"Erro na leitura Modbus: {e}")
+        data = {
+            "timestamp": now_brazil().isoformat(),
+            "connected": False,
+            "error": str(e),
+            "pv": {"total_power": 0},
+            "grid": {},
+            "power": {"output": 0},
+            "temperature": {},
+            "energy": {"daily": 0, "total": 0},
+            "status": {"work_mode": "Desconhecido"}
+        }
 
-        if not data.get("connected"):
-            # Aguardar um pouco antes de tentar fallback (inversor só aceita 1 conexão)
-            await asyncio.sleep(2)
-            # Fallback para leitura Modbus direta
-            reader = InverterReader()
-            data = await reader.read_all_data()
+    # Atualizar dados atuais
+    current_data = data
 
-        current_data = data
-
-        # Adicionar ao histórico
+    # Adicionar ao histórico apenas se conectado
+    if data.get("connected"):
         historical_data.append(data)
         if len(historical_data) > MAX_HISTORY:
             historical_data.pop(0)
 
-        # Broadcast para clientes WebSocket
-        await broadcast_message({
-            "type": "data_update",
-            "data": current_data
-        })
+    # Broadcast para clientes WebSocket
+    await broadcast_message({
+        "type": "data_update",
+        "data": current_data
+    })
 
-        # Salvar dados no InfluxDB
+    # Salvar dados no InfluxDB
+    if data.get("connected"):
         await save_to_influxdb(data)
 
-        logger.info(f"Dados lidos: PV={data.get('pv', {}).get('total_power', 0)}W, "
-                   f"Temp={data.get('temperature', {}).get('inverter', 0)}°C, "
-                   f"Energy={data.get('energy', {}).get('daily', 0)}kWh")
-
-    except Exception as e:
-        logger.error(f"Erro na leitura: {e}")
+    logger.info(f"Dados: Connected={data.get('connected')}, "
+               f"PV={data.get('pv', {}).get('total_power', 0)}W, "
+               f"Energy={data.get('energy', {}).get('daily', 0)}kWh")
 
 
 async def broadcast_message(message: Dict[str, Any]):
@@ -351,8 +374,54 @@ async def websocket_endpoint(websocket: WebSocket):
 
 # ============= ENERGY STATISTICS =============
 
+def query_influxdb_energy(start: datetime, end: datetime) -> Dict[str, float]:
+    """Consulta o InfluxDB para obter dados de energia diária"""
+    try:
+        client, _ = get_influxdb_client()
+        if not client:
+            return {}
+
+        # Query Flux para obter último valor diário de energy_daily
+        # Usando timezone America/Sao_Paulo para agrupar corretamente por dia
+        # Usando 'last' em vez de 'max' porque energy_daily é um contador diário
+        query = f'''
+import "timezone"
+
+from(bucket: "{INFLUXDB_BUCKET}")
+  |> range(start: {start.isoformat()}, stop: {end.isoformat()})
+  |> filter(fn: (r) => r._measurement == "inverter_data" and r._field == "energy_daily")
+  |> aggregateWindow(every: 1d, fn: last, createEmpty: false, timeSrc: "_start", location: timezone.location(name: "America/Sao_Paulo"))
+  |> yield(name: "daily_last")
+'''
+        result = client.query_api().query(query, org=INFLUXDB_ORG)
+
+        daily_data = {}
+        for table in result:
+            for record in table.records:
+                # Converter para timezone local
+                from datetime import timezone as dt_timezone
+                utc_time = record.get_time()
+                # Converter UTC para horário de Brasília (UTC-3)
+                local_time = utc_time.astimezone(BR_TIMEZONE)
+                day = local_time.date()
+                value = record.get_value()
+                if value is not None and value > 0:
+                    day_str = str(day)
+                    # Manter o valor máximo para cada dia
+                    if day_str not in daily_data or value > daily_data[day_str]:
+                        daily_data[day_str] = float(value)
+
+        return daily_data
+    except Exception as e:
+        logger.error(f"Erro ao consultar InfluxDB: {e}")
+        import traceback
+        logger.error(f"Traceback: {traceback.format_exc()}")
+        return {}
+        return {}
+
+
 def calculate_energy_stats(period: str) -> Dict[str, Any]:
-    """Calcula estatísticas de energia por período usando dados históricos"""
+    """Calcula estatísticas de energia por período usando dados do InfluxDB"""
     global historical_data
 
     now = now_brazil()
@@ -365,97 +434,103 @@ def calculate_energy_stats(period: str) -> Dict[str, Any]:
         "peak_day": None
     }
 
-    if not historical_data:
-        return stats
-
     try:
         if period == "day":
             # Hoje (desde a última meia-noite)
             today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             yesterday_start = today_start - timedelta(days=1)
+            week_ago = today_start - timedelta(days=7)
 
-            today_data = [d for d in historical_data
-                         if datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) >= today_start]
-            yesterday_data = [d for d in historical_data
-                            if yesterday_start <= datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) < today_start]
+            # Consultar InfluxDB para os últimos 7 dias
+            influx_data = query_influxdb_energy(week_ago, now + timedelta(days=1))
 
-            # Pegar o valor máximo de energia diária (o acumulado do dia)
-            if today_data:
-                stats["current"] = max([d.get("energy", {}).get("daily", 0) for d in today_data], default=0)
-            if yesterday_data:
-                stats["previous"] = max([d.get("energy", {}).get("daily", 0) for d in yesterday_data], default=0)
+            today_str = str(today_start.date())
+            yesterday_str = str(yesterday_start.date())
+
+            stats["current"] = influx_data.get(today_str, 0.0)
+            stats["previous"] = influx_data.get(yesterday_str, 0.0)
 
             # Calcular média dos últimos 7 dias
-            week_ago = today_start - timedelta(days=7)
-            week_data = [d for d in historical_data
-                        if datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) >= week_ago]
-            daily_values = [max([d.get("energy", {}).get("daily", 0) for d in week_data], default=0)]
-            if len(week_data) >= 7:
-                stats["average"] = sum(daily_values) / len(daily_values)
+            week_values = [v for k, v in influx_data.items() if k >= str(week_ago.date())]
+            if week_values:
+                stats["average"] = sum(week_values) / len(week_values)
 
         elif period == "week":
             # Esta semana (domingo a hoje)
             week_start = now - timedelta(days=now.weekday() + 1)  # Domingo
             week_start = week_start.replace(hour=0, minute=0, second=0, microsecond=0)
             last_week_start = week_start - timedelta(weeks=1)
+            two_weeks_ago = last_week_start - timedelta(weeks=1)
 
-            # Agrupar por dia e somar
-            def sum_period_energy(data_list, start, end):
-                period_data = [d for d in data_list
-                              if start <= datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) < end]
-                if not period_data:
-                    return 0.0
-                # Pegar o valor máximo de cada dia e somar
-                daily_max = {}
-                for d in period_data:
-                    day = datetime.fromisoformat(d.get("timestamp", "")).date()
-                    energy = d.get("energy", {}).get("daily", 0)
-                    daily_max[day] = max(daily_max.get(day, 0), energy)
-                return sum(daily_max.values())
+            # Consultar InfluxDB para 2 semanas de dados
+            influx_data = query_influxdb_energy(two_weeks_ago, now + timedelta(days=1))
 
-            stats["current"] = sum_period_energy(historical_data, week_start, now)
-            stats["previous"] = sum_period_energy(historical_data, last_week_start, week_start)
+            # Somar valores desta semana
+            current_week_sum = sum(v for k, v in influx_data.items()
+                                   if str(week_start.date()) <= k < str(now.date() + timedelta(days=1)))
+            # Somar valores da semana passada
+            last_week_sum = sum(v for k, v in influx_data.items()
+                                if str(last_week_start.date()) <= k < str(week_start.date()))
+
+            stats["current"] = current_week_sum
+            stats["previous"] = last_week_sum
+
+            # Média semanal
+            if influx_data:
+                total_days = len(influx_data)
+                total_energy = sum(influx_data.values())
+                stats["average"] = total_energy / max(total_days / 7, 1)
 
         elif period == "month":
             # Este mês
             month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
             last_month = month_start - timedelta(days=1)
             last_month_start = last_month.replace(day=1)
+            two_months_ago = last_month_start - timedelta(days=30)
 
-            def sum_monthly_energy(data_list, start, end):
-                period_data = [d for d in data_list
-                              if start <= datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) < end]
-                if not period_data:
-                    return 0.0
-                daily_max = {}
-                for d in period_data:
-                    day = datetime.fromisoformat(d.get("timestamp", "")).date()
-                    energy = d.get("energy", {}).get("daily", 0)
-                    daily_max[day] = max(daily_max.get(day, 0), energy)
-                return sum(daily_max.values())
+            # Consultar InfluxDB para 2 meses de dados
+            influx_data = query_influxdb_energy(two_months_ago, now + timedelta(days=1))
 
-            stats["current"] = sum_monthly_energy(historical_data, month_start, now)
-            stats["previous"] = sum_monthly_energy(historical_data, last_month_start, month_start)
+            # Somar valores deste mês
+            current_month_sum = sum(v for k, v in influx_data.items()
+                                      if str(month_start.date()) <= k < str((now + timedelta(days=1)).date()))
+            # Somar valores do mês passado
+            last_month_sum = sum(v for k, v in influx_data.items()
+                                   if str(last_month_start.date()) <= k < str(month_start.date()))
+
+            stats["current"] = current_month_sum
+            stats["previous"] = last_month_sum
+
+            # Média mensal
+            if influx_data:
+                total_days = len(influx_data)
+                total_energy = sum(influx_data.values())
+                stats["average"] = total_energy / max(total_days / 30, 1)
 
         elif period == "year":
             # Este ano
             year_start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
             last_year_start = year_start.replace(year=year_start.year - 1)
+            two_years_ago = last_year_start.replace(year=last_year_start.year - 1)
 
-            def sum_yearly_energy(data_list, start, end):
-                period_data = [d for d in data_list
-                              if start <= datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) < end]
-                if not period_data:
-                    return 0.0
-                daily_max = {}
-                for d in period_data:
-                    day = datetime.fromisoformat(d.get("timestamp", "")).date()
-                    energy = d.get("energy", {}).get("daily", 0)
-                    daily_max[day] = max(daily_max.get(day, 0), energy)
-                return sum(daily_max.values())
+            # Consultar InfluxDB para 2 anos de dados
+            influx_data = query_influxdb_energy(two_years_ago, now + timedelta(days=1))
 
-            stats["current"] = sum_yearly_energy(historical_data, year_start, now)
-            stats["previous"] = sum_yearly_energy(historical_data, last_year_start, year_start)
+            # Somar valores deste ano
+            current_year_sum = sum(v for k, v in influx_data.items()
+                                     if str(year_start.date()) <= k < str((now + timedelta(days=1)).date()))
+            # Somar valores do ano passado
+            last_year_sum = sum(v for k, v in influx_data.items()
+                                  if str(last_year_start.date()) <= k < str(year_start.date()))
+
+            stats["current"] = current_year_sum
+            stats["previous"] = last_year_sum
+
+            # Média anual
+            if influx_data:
+                total_days = len(influx_data)
+                total_energy = sum(influx_data.values())
+                stats["average"] = total_energy / max(total_days / 365, 1)
 
         # Calcular porcentagem de mudança
         if stats["previous"] > 0:
@@ -463,17 +538,12 @@ def calculate_energy_stats(period: str) -> Dict[str, Any]:
         elif stats["current"] > 0:
             stats["change_percent"] = 100.0
 
-        # Encontrar dia de pico (últimos 30 dias)
-        thirty_days_ago = now - timedelta(days=30)
-        recent_data = [d for d in historical_data
-                      if datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) >= thirty_days_ago]
-
-        if recent_data:
-            peak = max(recent_data, key=lambda x: x.get("energy", {}).get("daily", 0))
-            peak_date = datetime.fromisoformat(peak.get("timestamp", "")).date()
+        # Encontrar dia de pico (dos dados consultados)
+        if influx_data:
+            peak_day_str = max(influx_data.keys(), key=lambda k: influx_data[k])
             stats["peak_day"] = {
-                "date": peak_date.isoformat(),
-                "energy": round(peak.get("energy", {}).get("daily", 0), 2)
+                "date": peak_day_str,
+                "energy": round(influx_data[peak_day_str], 2)
             }
 
         # Arredondar valores
@@ -483,6 +553,8 @@ def calculate_energy_stats(period: str) -> Dict[str, Any]:
 
     except Exception as e:
         logger.error(f"Erro ao calcular estatísticas: {e}")
+        import traceback
+        logger.error(f"Traceback: {traceback.format_exc()}")
 
     return stats
 
@@ -536,7 +608,97 @@ def get_tarifa_efetiva():
     return tarifa_base + acrescimo
 
 def calculate_economy_stats():
-    """Calcula estatísticas de economia em reais"""
+    """Calcula estatísticas de economia em reais usando dados do InfluxDB"""
+    global economy_config
+
+    now = now_brazil()
+    tarifa_efetiva = get_tarifa_efetiva()
+
+    stats = {
+        'tarifa_atual': round(tarifa_efetiva, 4),
+        'bandeira': economy_config['bandeira'],
+        'custo_instalacao': economy_config['custo_instalacao'],
+        'data_instalacao': economy_config['data_instalacao'],
+        'daily': {'energy_kwh': 0.0, 'value_brl': 0.0},
+        'monthly': {'energy_kwh': 0.0, 'value_brl': 0.0},
+        'yearly': {'energy_kwh': 0.0, 'value_brl': 0.0},
+        'total': {'energy_kwh': 0.0, 'value_brl': 0.0},
+        'payback': {'percent': 0.0, 'years': 0.0, 'remaining_brl': 0.0},
+        'projection_25y': 0.0
+    }
+
+    try:
+        # Data de instalação
+        try:
+            install_date = datetime.strptime(economy_config['data_instalacao'], '%Y-%m-%d').date()
+        except:
+            install_date = now.date()
+
+        # Consultar todos os dados desde a instalação
+        install_datetime = datetime.combine(install_date, datetime.min.time()).replace(tzinfo=BR_TIMEZONE)
+        influx_data = query_influxdb_energy(install_datetime, now + timedelta(days=1))
+
+        if not influx_data:
+            # Fallback: usar dados em memória
+            logger.warning("Sem dados no InfluxDB, usando memória")
+            return calculate_economy_from_memory()
+
+        today_str = str(now.date())
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        year_start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+
+        # Economia do dia atual
+        daily_energy = influx_data.get(today_str, 0.0)
+        stats['daily']['energy_kwh'] = round(daily_energy, 2)
+        stats['daily']['value_brl'] = round(daily_energy * tarifa_efetiva, 2)
+
+        # Economia do mês atual (soma de todos os dias do mês atual)
+        monthly_energy = sum(v for k, v in influx_data.items()
+                             if k >= str(month_start.date()) and k <= today_str)
+        stats['monthly']['energy_kwh'] = round(monthly_energy, 2)
+        stats['monthly']['value_brl'] = round(monthly_energy * tarifa_efetiva, 2)
+
+        # Economia do ano atual
+        yearly_energy = sum(v for k, v in influx_data.items()
+                            if k >= str(year_start.date()) and k <= today_str)
+        stats['yearly']['energy_kwh'] = round(yearly_energy, 2)
+        stats['yearly']['value_brl'] = round(yearly_energy * tarifa_efetiva, 2)
+
+        # Economia total desde a instalação
+        total_energy = sum(influx_data.values())
+        total_value = total_energy * tarifa_efetiva
+        stats['total']['energy_kwh'] = round(total_energy, 2)
+        stats['total']['value_brl'] = round(total_value, 2)
+
+        # Cálculo de payback
+        if economy_config['custo_instalacao'] > 0:
+            payback_percent = min((total_value / economy_config['custo_instalacao']) * 100, 100)
+            stats['payback']['percent'] = round(payback_percent, 1)
+            stats['payback']['remaining_brl'] = round(max(economy_config['custo_instalacao'] - total_value, 0), 2)
+
+            # Tempo estimado para payback completo
+            dias_desde_instalacao = (now.date() - install_date).days
+            if dias_desde_instalacao > 0 and total_value > 0:
+                economia_diaria = total_value / dias_desde_instalacao
+                dias_restantes = stats['payback']['remaining_brl'] / economia_diaria if economia_diaria > 0 else 0
+                stats['payback']['years'] = round(dias_restantes / 365, 1)
+
+            # Projeção para 25 anos (vida útil do sistema)
+            if dias_desde_instalacao > 0:
+                media_diaria = total_energy / dias_desde_instalacao
+                projecao_25anos = media_diaria * 365 * 25 * tarifa_efetiva
+                stats['projection_25y'] = round(projecao_25anos, 2)
+
+    except Exception as e:
+        logger.error(f"Erro ao calcular economia: {e}")
+        import traceback
+        logger.error(f"Traceback: {traceback.format_exc()}")
+
+    return stats
+
+
+def calculate_economy_from_memory():
+    """Calcula economia usando apenas dados em memória (fallback)"""
     global historical_data, economy_config
 
     now = now_brazil()
@@ -559,84 +721,62 @@ def calculate_economy_stats():
         return stats
 
     try:
-        # Economia do dia atual
         today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        today_data = [d for d in historical_data
-                       if datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) >= today_start]
-        if today_data:
-            daily_energy = max([d.get("energy", {}).get("daily", 0) for d in today_data], default=0)
-            stats['daily']['energy_kwh'] = round(daily_energy, 2)
-            stats['daily']['value_brl'] = round(daily_energy * tarifa_efetiva, 2)
-
-        # Economia do mês atual
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        month_data = [d for d in historical_data
-                      if datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) >= month_start]
-        if month_data:
-            daily_max = {}
-            for d in month_data:
-                day = datetime.fromisoformat(d.get("timestamp", "")).date()
-                energy = d.get("energy", {}).get("daily", 0)
-                daily_max[day] = max(daily_max.get(day, 0), energy)
-            monthly_energy = sum(daily_max.values())
-            stats['monthly']['energy_kwh'] = round(monthly_energy, 2)
-            stats['monthly']['value_brl'] = round(monthly_energy * tarifa_efetiva, 2)
-
-        # Economia do ano atual
         year_start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-        year_data = [d for d in historical_data
-                     if datetime.fromisoformat(d.get("timestamp", "")).replace(tzinfo=BR_TIMEZONE) >= year_start]
-        if year_data:
-            daily_max = {}
-            for d in year_data:
-                day = datetime.fromisoformat(d.get("timestamp", "")).date()
-                energy = d.get("energy", {}).get("daily", 0)
-                daily_max[day] = max(daily_max.get(day, 0), energy)
-            yearly_energy = sum(daily_max.values())
-            stats['yearly']['energy_kwh'] = round(yearly_energy, 2)
-            stats['yearly']['value_brl'] = round(yearly_energy * tarifa_efetiva, 2)
 
-        # Economia total desde a instalação
         try:
             install_date = datetime.strptime(economy_config['data_instalacao'], '%Y-%m-%d').date()
         except:
             install_date = now.date()
 
-        total_data = [d for d in historical_data]
-        if total_data:
-            daily_max = {}
-            for d in total_data:
-                day = datetime.fromisoformat(d.get("timestamp", "")).date()
-                # Só conta a partir da data de instalação
-                if day >= install_date:
-                    energy = d.get("energy", {}).get("daily", 0)
-                    daily_max[day] = max(daily_max.get(day, 0), energy)
-            total_energy = sum(daily_max.values())
-            total_value = total_energy * tarifa_efetiva
-            stats['total']['energy_kwh'] = round(total_energy, 2)
-            stats['total']['value_brl'] = round(total_value, 2)
+        daily_max = {}
+        for d in historical_data:
+            day = datetime.fromisoformat(d.get("timestamp", "")).date()
+            if day >= install_date:
+                energy = d.get("energy", {}).get("daily", 0)
+                daily_max[day] = max(daily_max.get(day, 0), energy)
 
-            # Cálculo de payback
-            if economy_config['custo_instalacao'] > 0:
-                payback_percent = min((total_value / economy_config['custo_instalacao']) * 100, 100)
-                stats['payback']['percent'] = round(payback_percent, 1)
-                stats['payback']['remaining_brl'] = round(max(economy_config['custo_instalacao'] - total_value, 0), 2)
+        # Dia atual
+        today_energy = daily_max.get(now.date(), 0.0)
+        stats['daily']['energy_kwh'] = round(today_energy, 2)
+        stats['daily']['value_brl'] = round(today_energy * tarifa_efetiva, 2)
 
-                # Tempo estimado para payback completo
-                dias_desde_instalacao = (now.date() - install_date).days
-                if dias_desde_instalacao > 0 and total_value > 0:
-                    economia_diaria = total_value / dias_desde_instalacao
-                    dias_restantes = stats['payback']['remaining_brl'] / economia_diaria if economia_diaria > 0 else 0
-                    stats['payback']['years'] = round(dias_restantes / 365, 1)
+        # Mês atual
+        month_energy = sum(v for k, v in daily_max.items() if k >= month_start.date())
+        stats['monthly']['energy_kwh'] = round(month_energy, 2)
+        stats['monthly']['value_brl'] = round(month_energy * tarifa_efetiva, 2)
 
-            # Projeção para 25 anos (vida útil do sistema)
+        # Ano atual
+        year_energy = sum(v for k, v in daily_max.items() if k >= year_start.date())
+        stats['yearly']['energy_kwh'] = round(year_energy, 2)
+        stats['yearly']['value_brl'] = round(year_energy * tarifa_efetiva, 2)
+
+        # Total
+        total_energy = sum(daily_max.values())
+        total_value = total_energy * tarifa_efetiva
+        stats['total']['energy_kwh'] = round(total_energy, 2)
+        stats['total']['value_brl'] = round(total_value, 2)
+
+        # Payback
+        if economy_config['custo_instalacao'] > 0:
+            payback_percent = min((total_value / economy_config['custo_instalacao']) * 100, 100)
+            stats['payback']['percent'] = round(payback_percent, 1)
+            stats['payback']['remaining_brl'] = round(max(economy_config['custo_instalacao'] - total_value, 0), 2)
+
+            dias_desde_instalacao = (now.date() - install_date).days
+            if dias_desde_instalacao > 0 and total_value > 0:
+                economia_diaria = total_value / dias_desde_instalacao
+                dias_restantes = stats['payback']['remaining_brl'] / economia_diaria if economia_diaria > 0 else 0
+                stats['payback']['years'] = round(dias_restantes / 365, 1)
+
             if dias_desde_instalacao > 0:
                 media_diaria = total_energy / dias_desde_instalacao
                 projecao_25anos = media_diaria * 365 * 25 * tarifa_efetiva
                 stats['projection_25y'] = round(projecao_25anos, 2)
 
     except Exception as e:
-        logger.error(f"Erro ao calcular economia: {e}")
+        logger.error(f"Erro ao calcular economia (memória): {e}")
 
     return stats
 
@@ -703,6 +843,77 @@ async def update_economy_config(config: dict):
 async def health_check():
     """Health check endpoint"""
     return {"status": "healthy", "timestamp": now_brazil().isoformat()}
+
+
+# ============= DEBUG ENDPOINTS =============
+
+@app.get("/api/debug/scan")
+async def debug_scan_registers(start: int = 30000, end: int = 30200):
+    """
+    Endpoint para escanear registradores Modbus (apenas para debug).
+    """
+    from inverter_reader import InverterReader
+    reader = InverterReader()
+
+    if not await reader.connect():
+        return {"error": "Não foi possível conectar ao inversor"}
+
+    results = {}
+    try:
+        # Escanear range
+        for addr in range(start, end, 1):
+            regs = reader.read_register(addr, 1)
+            if regs:
+                val = regs[0]
+                # Filtrar valores que parecem dados reais (não 0, 65535, etc)
+                if val != 0 and val != 65535 and val < 65000:
+                    results[addr] = {"raw": val, "scale_0.1": val * 0.1, "scale_0.01": val * 0.01}
+    finally:
+        reader.disconnect()
+
+    return {
+        "range": f"{start}-{end}",
+        "found_count": len(results),
+        "registers": results
+    }
+
+
+@app.get("/api/debug/scan-pv")
+async def debug_scan_pv_registers():
+    """
+    Escanear especificamente registradores PV (30000-30200 e 35000-35200).
+    """
+    from inverter_reader import InverterReader
+    reader = InverterReader()
+
+    if not await reader.connect():
+        return {"error": "Não foi possível conectar ao inversor"}
+
+    pv_candidates = []
+    try:
+        # Escanear range 30000-30100
+        for addr in range(30000, 30100, 1):
+            regs = reader.read_register(addr, 1)
+            if regs:
+                val = regs[0]
+                # Valores típicos de tensão PV: 200-600V (escala 0.1 = 2000-6000 raw)
+                if 1500 < val < 8000:
+                    pv_candidates.append({"addr": addr, "raw": val, "voltage_v": val * 0.1})
+
+        # Escanear range 35000-35200
+        for addr in range(35000, 35200, 1):
+            regs = reader.read_register(addr, 1)
+            if regs:
+                val = regs[0]
+                if 1500 < val < 8000:
+                    pv_candidates.append({"addr": addr, "raw": val, "voltage_v": val * 0.1})
+    finally:
+        reader.disconnect()
+
+    return {
+        "pv_voltage_candidates": pv_candidates,
+        "count": len(pv_candidates)
+    }
 
 
 if __name__ == "__main__":
