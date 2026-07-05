@@ -13,7 +13,7 @@ Dashboard moderno e em tempo real para monitoramento de inversores solares Goodw
 - 🌃 **Background Cyberpunk animado** com ciclo dia/noite sincronizado ao horário real
 - 🏙️ **Cidade procedimental gerada** com prédios e janelas iluminadas em neon
 - ⚡ **Dados elétricos detalhados** (fator de potência, potência ativa/reativa/aparente)
-- 🔌 **Strings PV individuais** com monitoramento de cada string separadamente
+- 🔌 **Strings PV individuais** (1 a 8 strings, conforme modelo do inversor)
 - 🌡️ **Monitoramento de temperaturas** do inversor e dissipador
 - 🔋 **Estatísticas de energia** (diária, semanal, mensal, anual)
 - 💰 **Economia em Reais** com cálculo de payback e projeção de 25 anos
@@ -106,6 +106,8 @@ ws://localhost:8000/ws
 
 ## 🔧 Configuração
 
+### Configuração Básica
+
 Configure o IP do inversor no arquivo `.env`:
 
 ```bash
@@ -115,6 +117,19 @@ cp .env.example .env
 # Edite com seu IP
 INVERTER_IP=<IP_DO_INVERSOR>  # Altere para o IP do seu inversor
 ```
+
+### Modelos Suportados
+
+O sistema foi testado e configurado para:
+
+| Modelo | MPPTs | Strings | Potência Nominal |
+|--------|-------|---------|------------------|
+| GW3300-XS-30 | 1 | 1 | 3.3 kW |
+| GW17K-DT | 2 | 2-3 | 17 kW |
+| GW25K-DT | 2 | 2-3 | 25 kW |
+| GW30K-DT | 2 | 4 | 30 kW |
+
+Para adicionar suporte a novos modelos, edite `backend/inverter_reader.py` e ajuste o número de registradores de acordo com o manual Modbus do fabricante.
 
 ## 📊 Dados Coletados
 
@@ -130,9 +145,14 @@ INVERTER_IP=<IP_DO_INVERSOR>  # Altere para o IP do seu inversor
 ### Strings PV Individuais
 | Métrica | Descrição | Unidade |
 |---------|-----------|---------|
-| String 1-6 | Potência de cada string individual | W |
-| V PV1-6 | Tensão de cada string | V |
-| I PV1-6 | Corrente de cada string | A |
+| String 1-8 | Potência de cada string individual (conforme modelo) | W |
+| V PV1-8 | Tensão de cada string | V |
+| I PV1-8 | Corrente de cada string | A |
+
+> **Nota**: O número de strings depende do modelo do inversor:
+> - GW3300-XS-30: 1 string
+> - GW17K-DT a GW27K-DT: 2-3 strings
+> - GW30K-DT: 4 strings
 
 ### Dados Elétricos Detalhados
 | Métrica | Descrição | Unidade |
@@ -195,6 +215,41 @@ pip install -r requirements.txt
 python main.py
 ```
 
+## 📡 Registradores Modbus (Goodwe DT/XS Series)
+
+O sistema utiliza os seguintes registradores Modbus TCP para leitura dos dados:
+
+### Dados de Geração
+| Registrador | Descrição | Tipo | Escala | Unidade |
+|-------------|-----------|------|--------|---------|
+| 30037 | PV Total Power | U16 | 1 | W |
+| 30144 | Daily Energy (e_day) | U16 | 0.1 | kWh |
+| 30145-30146 | Total Energy (e_total) | U32 | 0.1 | kWh |
+
+### Dados do Grid
+| Registrador | Descrição | Tipo | Escala | Unidade |
+|-------------|-----------|------|--------|---------|
+| 30101 | Grid Voltage | U16 | 0.1 | V |
+| 30121 | Grid Current | U16 | 0.1 | A |
+| 30064 | Grid Frequency | U16 | 0.01 | Hz |
+| 30139 | Power Factor | U16 | 1000 | - |
+
+### Dados PV (Strings)
+| Registrador | Descrição | Tipo | Escala | Unidade |
+|-------------|-----------|------|--------|---------|
+| 30004 | PV1 Voltage | U16 | 0.1 | V |
+| 30104 | PV1 Current | U16 | 0.1 | A |
+| 30106 | PV2 Current | U16 | 0.1 | A |
+
+### Temperatura e Diagnóstico
+| Registrador | Descrição | Tipo | Escala | Unidade |
+|-------------|-----------|------|--------|---------|
+| 30062 | Inverter Temperature | U16 | 0.1 | °C |
+| 30142 | Heatsink Temperature | U16 | 0.1 | °C |
+| 30147-30148 | Operation Hours | U32 | 1 | h |
+
+> **Nota**: Os registradores podem variar conforme o modelo e firmware do inversor. Consulte o manual Modbus específico do seu modelo.
+
 ## 🔍 Troubleshooting
 
 ### Inversor não conecta
@@ -225,6 +280,12 @@ ports:
 - Verifique se o backend está conectado ao inversor: `docker-compose logs backend`
 - Verifique se o WebSocket está funcionando (ícone de conexão no header)
 - Verifique se há dados no InfluxDB: http://localhost:8086
+- Verifique se o modelo do inversor está configurado corretamente em `backend/inverter_reader.py`
+
+### Valores de energia incorretos (ex: 6553.5 kWh)
+Este é um problema de **overflow de registrador U16**. O sistema já possui validação para ignorar valores acima de 6553. Se persistir, verifique:
+- Se o registrador correto de energia está configurado (30144 para e_day, 30145 para e_total)
+- Se a escala está correta (0.1 para energy_daily)
 
 ### Background Cyberpunk não aparece
 - Verifique se o JavaScript está habilitado no navegador
