@@ -15,6 +15,7 @@ import ElectricalDetails from './components/ElectricalDetails'
 import CyberpunkCityBackground from './components/CyberpunkCityBackground'
 import TariffFlag from './components/TariffFlag'
 import PowerBalance from './components/PowerBalance'
+import TimeSeriesChart from './components/TimeSeriesChart'
 
 // Hook personalizado para WebSocket
 function useWebSocket(url) {
@@ -934,9 +935,9 @@ function App() {
           />
         </div>
 
-        {/* Gráfico de Potência */}
+        {/* Gráfico de Potência com Navegação Temporal */}
         <div className="mb-8">
-          <PowerChart data={currentData} history={history} />
+          <TimeSeriesChart title="Potência em Tempo Real" color="solar" />
         </div>
 
         {/* Bottom Grid */}

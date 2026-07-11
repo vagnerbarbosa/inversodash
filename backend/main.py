@@ -58,6 +58,7 @@ class InverterStatusResponse(BaseModel):
 class HistoryQueryParams(BaseModel):
     """Parâmetros de consulta para histórico"""
     minutes: int = Field(default=60, ge=1, le=10080, description="Minutos de histórico (1-10080)")
+    offset: int = Field(default=0, ge=0, le=10080, description="Minutos de offset em relação ao presente (0-10080)")
 
     @validator('minutes')
     def validate_minutes(cls, v):
@@ -65,6 +66,14 @@ class HistoryQueryParams(BaseModel):
             raise ValueError('minutes deve ser pelo menos 1')
         if v > 10080:  # 7 dias
             raise ValueError('minutes não pode exceder 10080 (7 dias)')
+        return v
+
+    @validator('offset')
+    def validate_offset(cls, v):
+        if v < 0:
+            raise ValueError('offset não pode ser negativo')
+        if v > 10080:  # 7 dias
+            raise ValueError('offset não pode exceder 10080 (7 dias)')
         return v
 
 
@@ -377,16 +386,93 @@ async def get_history(params: HistoryQueryParams = Depends()):
     Retorna histórico de dados.
 
     - **minutes**: Quantidade de minutos de histórico (1-10080, padrão: 60)
+    - **offset**: Minutos de offset em relação ao presente (0-10080, padrão: 0)
+      Útil para navegar no histórico. Ex: offset=60 mostra dados de 1h atrás
     """
-    cutoff = now_brazil() - timedelta(minutes=params.minutes)
+    # Calcula o range de tempo baseado no offset
+    end_time = now_brazil() - timedelta(minutes=params.offset)
+    start_time = end_time - timedelta(minutes=params.minutes)
+
+    # Tenta buscar do InfluxDB primeiro (mais completo)
+    influx_data = await query_influxdb_history(start_time, end_time)
+
+    if influx_data:
+        return {
+            "count": len(influx_data),
+            "data": influx_data,
+            "period": {
+                "start": start_time.isoformat(),
+                "end": end_time.isoformat(),
+                "offset_minutes": params.offset
+            }
+        }
+
+    # Fallback: usa dados em memória
     filtered = [
         d for d in historical_data
-        if datetime.fromisoformat(d.get("timestamp", "1970-01-01")) > cutoff
+        if start_time <= datetime.fromisoformat(d.get("timestamp", "1970-01-01T00:00:00")) <= end_time
     ]
+
     return {
         "count": len(filtered),
-        "data": filtered
+        "data": filtered,
+        "period": {
+            "start": start_time.isoformat(),
+            "end": end_time.isoformat(),
+            "offset_minutes": params.offset
+        }
     }
+
+
+async def query_influxdb_history(start: datetime, end: datetime) -> list:
+    """Consulta o InfluxDB para obter histórico completo de dados"""
+    try:
+        client, _ = get_influxdb_client()
+        if not client:
+            return []
+
+        query = f'''
+from(bucket: "{INFLUXDB_BUCKET}")
+  |> range(start: {start.isoformat()}, stop: {end.isoformat()})
+  |> filter(fn: (r) => r._measurement == "inverter_data")
+  |> pivot(rowKey:["_time"], columnKey: ["_field"], valueColumn: "_value")
+  |> sort(columns: ["_time"])
+'''
+        result = client.query_api().query(query, org=INFLUXDB_ORG)
+
+        data = []
+        for table in result:
+            for record in table.records:
+                # Converte o registro do InfluxDB para o formato esperado
+                item = {
+                    "timestamp": record.get_time().astimezone(BR_TIMEZONE).isoformat(),
+                    "connected": True,
+                    "pv": {
+                        "total_power": record.values.get("pv_power", 0),
+                        "pv1_voltage": record.values.get("pv1_voltage", 0)
+                    },
+                    "power": {
+                        "output": record.values.get("power_output", 0)
+                    },
+                    "grid": {
+                        "voltage": record.values.get("grid_voltage", 0),
+                        "frequency": record.values.get("grid_frequency", 0)
+                    },
+                    "temperature": {
+                        "inverter": record.values.get("inverter_temp", 0)
+                    },
+                    "energy": {
+                        "daily": record.values.get("energy_daily", 0)
+                    }
+                }
+                data.append(item)
+
+        return data
+    except Exception as e:
+        logger.error(f"Erro ao consultar histórico do InfluxDB: {e}")
+        import traceback
+        logger.error(f"Traceback: {traceback.format_exc()}")
+        return []
 
 
 @app.get("/api/stats")
