@@ -396,7 +396,9 @@ async def get_history(params: HistoryQueryParams = Depends()):
     # Tenta buscar do InfluxDB primeiro (mais completo)
     influx_data = await query_influxdb_history(start_time, end_time)
 
-    if influx_data:
+    # Se InfluxDB retornou dados, usa eles (mesmo que lista vazia, é o resultado real)
+    # Só usa fallback se InfluxDB retornou None (erro de conexão)
+    if influx_data is not None:
         return {
             "count": len(influx_data),
             "data": influx_data,
@@ -407,7 +409,7 @@ async def get_history(params: HistoryQueryParams = Depends()):
             }
         }
 
-    # Fallback: usa dados em memória
+    # Fallback: usa dados em memória (apenas se InfluxDB falhou completamente)
     filtered = [
         d for d in historical_data
         if start_time <= datetime.fromisoformat(d.get("timestamp", "1970-01-01T00:00:00")) <= end_time
@@ -424,12 +426,18 @@ async def get_history(params: HistoryQueryParams = Depends()):
     }
 
 
-async def query_influxdb_history(start: datetime, end: datetime) -> list:
-    """Consulta o InfluxDB para obter histórico completo de dados"""
+async def query_influxdb_history(start: datetime, end: datetime) -> Optional[list]:
+    """Consulta o InfluxDB para obter histórico completo de dados.
+
+    Retorna:
+        - list: Lista de dados (pode ser vazia se não houver dados no período)
+        - None: Em caso de erro na consulta (para fallback)
+    """
     try:
         client, _ = get_influxdb_client()
         if not client:
-            return []
+            logger.warning("InfluxDB client não disponível, usando fallback")
+            return None
 
         query = f'''
 from(bucket: "{INFLUXDB_BUCKET}")
@@ -448,18 +456,18 @@ from(bucket: "{INFLUXDB_BUCKET}")
                     "timestamp": record.get_time().astimezone(BR_TIMEZONE).isoformat(),
                     "connected": True,
                     "pv": {
-                        "total_power": record.values.get("pv_power", 0),
+                        "total_power": record.values.get("pv_total_power", 0),
                         "pv1_voltage": record.values.get("pv1_voltage", 0)
                     },
                     "power": {
-                        "output": record.values.get("power_output", 0)
+                        "output": record.values.get("power_active", 0)
                     },
                     "grid": {
                         "voltage": record.values.get("grid_voltage", 0),
                         "frequency": record.values.get("grid_frequency", 0)
                     },
                     "temperature": {
-                        "inverter": record.values.get("inverter_temp", 0)
+                        "inverter": record.values.get("temp_inverter", 0)
                     },
                     "energy": {
                         "daily": record.values.get("energy_daily", 0)
@@ -467,12 +475,13 @@ from(bucket: "{INFLUXDB_BUCKET}")
                 }
                 data.append(item)
 
+        logger.info(f"InfluxDB: {len(data)} registros encontrados de {start} até {end}")
         return data
     except Exception as e:
         logger.error(f"Erro ao consultar histórico do InfluxDB: {e}")
         import traceback
         logger.error(f"Traceback: {traceback.format_exc()}")
-        return []
+        return None  # Retorna None para indicar erro (usar fallback)
 
 
 @app.get("/api/stats")
